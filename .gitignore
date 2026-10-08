@@ -3,3 +3,5 @@ env.sh
 sandbox.toml
 .claude/
 /tmp/
+.tmp/
+.chunkhound/

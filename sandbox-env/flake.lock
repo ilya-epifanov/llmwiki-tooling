@@ -18,11 +18,11 @@
         "wikidesk": "wikidesk"
       },
       "locked": {
-        "lastModified": 1791483882,
-        "narHash": "sha256-6caoF4KdERSx0e46yz2IiB8uQjzTFe9m/JMfD17RcdA=",
+        "lastModified": 1791581693,
+        "narHash": "sha256-5w08z7XhK6IdzTUYPLAswQDHB0uEOceNnFyj5h+VbZY=",
         "ref": "refs/heads/main",
-        "rev": "54c1439a7bb376838bd3118096d42f50ef904416",
-        "revCount": 1,
+        "rev": "3578999d53d354fc011882d3413e7b482e9e9775",
+        "revCount": 8,
         "type": "git",
         "url": "file:///home/hajile/src/personal/agent-sandbox"
       },

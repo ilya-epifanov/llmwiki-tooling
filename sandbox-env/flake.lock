@@ -4,6 +4,7 @@
       "inputs": {
         "cargo-crap": "cargo-crap",
         "crane": "crane",
+        "dylint": "dylint",
         "gob": "gob",
         "hooksmith": "hooksmith",
         "jscpd": "jscpd",
@@ -13,16 +14,17 @@
           "llm-agents",
           "nixpkgs"
         ],
+        "progcheck": "progcheck",
         "rtk": "rtk",
         "rust-overlay": "rust-overlay",
         "wikidesk": "wikidesk"
       },
       "locked": {
-        "lastModified": 1791581693,
-        "narHash": "sha256-5w08z7XhK6IdzTUYPLAswQDHB0uEOceNnFyj5h+VbZY=",
+        "lastModified": 1791594326,
+        "narHash": "sha256-yDveghbAWT6Czs5hc9v6C5MN4tK0beIWxROeG3DEcvE=",
         "ref": "refs/heads/main",
-        "rev": "3578999d53d354fc011882d3413e7b482e9e9775",
-        "revCount": 8,
+        "rev": "6670ce29cb3f928830299b9ff58670667d3eef07",
+        "revCount": 13,
         "type": "git",
         "url": "file:///home/hajile/src/personal/agent-sandbox"
       },
@@ -97,6 +99,23 @@
         "type": "github"
       }
     },
+    "dylint": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790167493,
+        "narHash": "sha256-KgEn3AZnITS6Uhc6CElCMqOucu+/Cc4w9Jm5oU+v5Iw=",
+        "owner": "trailofbits",
+        "repo": "dylint",
+        "rev": "8aeea4b0c27722d46fcc8288330401418328e8fa",
+        "type": "github"
+      },
+      "original": {
+        "owner": "trailofbits",
+        "ref": "v6.1.0",
+        "repo": "dylint",
+        "type": "github"
+      }
+    },
     "flake-parts": {
       "inputs": {
         "nixpkgs-lib": [
@@ -144,18 +163,14 @@
     "hooksmith": {
       "flake": false,
       "locked": {
-        "lastModified": 1755164726,
-        "narHash": "sha256-03EXvJctt/Ro27rna7DrCR1IdxIH2kFEQobSbK84p0s=",
-        "owner": "TomPlanche",
-        "repo": "hooksmith",
-        "rev": "ba3cb18517af5bcbbfed95b4eae096aea7319967",
-        "type": "github"
+        "lastModified": 1153704088,
+        "narHash": "sha256-/gnYdedVIiVw81Oo7NeffCovNgtSS7XBzsFpTfr/nwM=",
+        "type": "tarball",
+        "url": "https://static.crates.io/crates/hooksmith/hooksmith-1.16.0.crate"
       },
       "original": {
-        "owner": "TomPlanche",
-        "ref": "v1.13.0",
-        "repo": "hooksmith",
-        "type": "github"
+        "type": "tarball",
+        "url": "https://static.crates.io/crates/hooksmith/hooksmith-1.16.0.crate"
       }
     },
     "jscpd": {
@@ -209,6 +224,23 @@
         "owner": "NixOS",
         "ref": "nixpkgs-unstable",
         "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "progcheck": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1773398994,
+        "narHash": "sha256-snVRHTej2ghTQ5VXINIKYb7Cs/SiaibB55k8YFQ/JqE=",
+        "owner": "ilya-epifanov",
+        "repo": "progcheck",
+        "rev": "3f082af1b36ce7df05e0b6507a71ba09935033fa",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ilya-epifanov",
+        "ref": "v0.1.7",
+        "repo": "progcheck",
         "type": "github"
       }
     },

@@ -2,6 +2,7 @@
   "nodes": {
     "agent-sandbox": {
       "inputs": {
+        "ast-bro": "ast-bro",
         "cargo-crap": "cargo-crap",
         "crane": "crane",
         "dylint": "dylint",
@@ -20,17 +21,34 @@
         "wikidesk": "wikidesk"
       },
       "locked": {
-        "lastModified": 1791594326,
-        "narHash": "sha256-yDveghbAWT6Czs5hc9v6C5MN4tK0beIWxROeG3DEcvE=",
+        "lastModified": 1791621859,
+        "narHash": "sha256-dwEv87NG6rcsWyNeqRilAgkwLmpsnwjc+1G/oKvrcNs=",
         "ref": "refs/heads/main",
-        "rev": "6670ce29cb3f928830299b9ff58670667d3eef07",
-        "revCount": 13,
+        "rev": "3f7f455e028a7ffe669be261db6be77cfe255f90",
+        "revCount": 14,
         "type": "git",
         "url": "file:///home/hajile/src/personal/agent-sandbox"
       },
       "original": {
         "type": "git",
         "url": "file:///home/hajile/src/personal/agent-sandbox"
+      }
+    },
+    "ast-bro": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1786985554,
+        "narHash": "sha256-rCRVJC2jSsd6B6OPcQoqW1i938Dbr2fJfzTA2Zr79CE=",
+        "owner": "aeroxy",
+        "repo": "ast-bro",
+        "rev": "4fca8c9b855e8e44629585c52f8629eaabadad5a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "aeroxy",
+        "repo": "ast-bro",
+        "rev": "4fca8c9b855e8e44629585c52f8629eaabadad5a",
+        "type": "github"
       }
     },
     "bun2nix": {
@@ -327,17 +345,17 @@
     "wikidesk": {
       "flake": false,
       "locked": {
-        "lastModified": 1782977806,
-        "narHash": "sha256-v3aLFq4yptxhdXptjKe7PHXmIC5BmytfykEq/FVkBZw=",
+        "lastModified": 1789331217,
+        "narHash": "sha256-yOr5rXKfMPnuxw6Q0Zg3b51zl86kU7NYP67FoLFGPT8=",
         "owner": "ilya-epifanov",
         "repo": "wikidesk",
-        "rev": "fa9e715092e5668dbfda6a26edade2355a7fe1c9",
+        "rev": "fdd230bbb7ec69b260aa95bf6e53edff35914e15",
         "type": "github"
       },
       "original": {
         "owner": "ilya-epifanov",
-        "ref": "v0.2.0",
         "repo": "wikidesk",
+        "rev": "fdd230bbb7ec69b260aa95bf6e53edff35914e15",
         "type": "github"
       }
     }

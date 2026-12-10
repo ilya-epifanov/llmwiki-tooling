@@ -81,6 +81,8 @@ llmwiki-tool links broken      # Find internal links pointing to missing pages/f
 llmwiki-tool links orphans     # Find pages with no inbound internal links
 ```
 
+Bare mentions match a page's filename stem or any of its `aliases:` frontmatter entries, ignoring ASCII case. A page named `named-environment.md` with `aliases: [named environment]` matches the prose "Named environment". `links fix` keeps the matched text as the link text, for example `[Named environment](concepts/named-environment.md)` or `[[named-environment|Named environment]]`.
+
 ### Rename
 
 ```bash

@@ -3,13 +3,13 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use elsa::FrozenMap;
-use once_cell::unsync::OnceCell as OnceCellTry;
 
 use crate::config::WikiConfig;
 use crate::error::WikiError;
 use crate::inventory::{MarkdownFile, MarkdownFileSet};
 use crate::markdown_document::MarkdownDocument;
 use crate::markdown_links;
+use crate::mention::AutolinkTerm;
 use crate::page::{InternalLinkOccurrence, InternalLinkTarget, PageId};
 
 /// Validated wiki root directory.
@@ -95,7 +95,6 @@ pub struct Wiki {
     aliases: AliasMap,
     scannable_files: Vec<PathBuf>,
     autolink_candidates: HashSet<PageId>,
-    autolink_pages: OnceCellTry<HashSet<PageId>>,
     content: FrozenMap<PathBuf, Box<MarkdownDocument>>,
 }
 
@@ -201,7 +200,6 @@ impl Wiki {
             aliases,
             scannable_files,
             autolink_candidates,
-            autolink_pages: OnceCellTry::new(),
             content,
         })
     }
@@ -306,18 +304,28 @@ impl Wiki {
             .is_some_and(|managed_path| managed_path == rel_path)
     }
 
-    /// Autolink pages — lazily computed on first access.
-    pub fn autolink_pages(&self) -> Result<&HashSet<PageId>, WikiError> {
-        self.autolink_pages
-            .get_or_try_init(|| self.compute_autolink_pages())
+    /// Phrases that auto-link to pages: filename stems and `aliases:` of
+    /// auto-linkable pages, minus `linking.exclude`.
+    pub fn autolink_terms(&self) -> Result<Vec<AutolinkTerm>, WikiError> {
+        let pages = self.autolink_pages()?;
+        let stems = pages.iter().map(|&page| (page, page));
+        let aliases = self
+            .aliases
+            .iter()
+            .filter(|(_, page)| pages.contains(*page));
+        Ok(stems
+            .chain(aliases)
+            .filter(|(phrase, _)| !self.config.linking.exclude.contains(phrase.as_str()))
+            .map(|(phrase, page)| AutolinkTerm {
+                phrase: phrase.clone(),
+                page: page.clone(),
+            })
+            .collect())
     }
 
-    fn compute_autolink_pages(&self) -> Result<HashSet<PageId>, WikiError> {
+    fn autolink_pages(&self) -> Result<HashSet<&PageId>, WikiError> {
         let mut result = HashSet::new();
         for page_id in &self.autolink_candidates {
-            if self.config.linking.exclude.contains(page_id.as_str()) {
-                continue;
-            }
             if let Some(rel_path) = self.pages.get(page_id) {
                 let file_path = self.abs_path(rel_path);
                 let cached = self.file(&file_path)?;
@@ -328,7 +336,7 @@ impl Wiki {
                     continue;
                 }
             }
-            result.insert(page_id.clone());
+            result.insert(page_id);
         }
         Ok(result)
     }

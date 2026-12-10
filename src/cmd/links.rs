@@ -4,14 +4,14 @@ use crate::edit_plan::{DryRunOutput, EditPlan, EditPlanMode};
 use crate::error::WikiError;
 use crate::link_format;
 use crate::link_index::LinkIndex;
-use crate::mention::{BareMention, ConceptMatcher};
+use crate::mention::{AutolinkMatcher, BareMention};
 use crate::page::PageId;
 use crate::splice;
 use crate::wiki::Wiki;
 
 fn bare_mentions_for_file(
     wiki: &Wiki,
-    matcher: &ConceptMatcher,
+    matcher: &AutolinkMatcher,
     file_path: &Path,
 ) -> Result<Vec<BareMention>, WikiError> {
     let document = wiki.file(file_path)?;
@@ -21,20 +21,23 @@ fn bare_mentions_for_file(
 
 /// Run `links check`: find bare mentions that should be internal links.
 pub fn check(wiki: &Wiki) -> Result<usize, WikiError> {
-    let matcher = ConceptMatcher::new(wiki.autolink_pages()?);
+    let matcher = AutolinkMatcher::new(wiki.autolink_terms()?);
     let mut total_mentions = 0;
 
     for file_path in wiki.scannable_files() {
         let mentions = bare_mentions_for_file(wiki, &matcher, file_path)?;
         let rel_path = wiki.rel_path(file_path);
+        let source = wiki.file(file_path)?.source();
 
         for m in &mentions {
-            let display = wiki.display_name(&m.concept).unwrap_or(m.concept.as_str());
+            let text = m.text(source);
+            let display = wiki.display_name(&m.page).unwrap_or(m.page.as_str());
             println!(
-                "{}:{}:{}: bare mention \"{}\" (should be linked)",
+                "{}:{}:{}: bare mention \"{}\" (should link to {})",
                 rel_path.display(),
                 m.line,
                 m.col,
+                text,
                 display,
             );
         }
@@ -47,7 +50,7 @@ pub fn check(wiki: &Wiki) -> Result<usize, WikiError> {
 
 /// Run `links fix`: auto-link bare mentions.
 pub fn fix(wiki: &mut Wiki, write: bool) -> Result<usize, WikiError> {
-    let matcher = ConceptMatcher::new(wiki.autolink_pages()?);
+    let matcher = AutolinkMatcher::new(wiki.autolink_terms()?);
     let mut total_fixes = 0;
 
     let mut plan = EditPlan::new();

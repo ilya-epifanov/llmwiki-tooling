@@ -679,3 +679,87 @@ fn version_flag_prints_package_version() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stdout).contains(env!("CARGO_PKG_VERSION")));
 }
+
+/// Wiki with `concepts/named-environment.md` (aliased by `alias`) and
+/// `concepts/GRPO.md`, configured by `toml`.
+fn write_alias_fixture(root: &Path, toml: &str, alias: &str) {
+    std::fs::create_dir(root.join("concepts")).unwrap();
+    std::fs::write(root.join("wiki.toml"), toml).unwrap();
+    std::fs::write(
+        root.join("concepts/named-environment.md"),
+        format!("---\naliases: [{alias}]\n---\n# Named environment\n"),
+    )
+    .unwrap();
+    std::fs::write(root.join("concepts/GRPO.md"), "# GRPO\n").unwrap();
+}
+
+#[test]
+fn links_fix_matches_aliases_and_keeps_mention_text() {
+    let dir = tempfile::tempdir().unwrap();
+    write_alias_fixture(
+        dir.path(),
+        "index = \"\"\n\n[linking]\nlink_style = \"markdown\"\n\n[[directories]]\npath = \"concepts\"\n",
+        "named environment",
+    );
+    std::fs::write(
+        dir.path().join("overview.md"),
+        "Named environment isolates state. We train with grpo in a named environment.\n",
+    )
+    .unwrap();
+
+    let check = run(dir.path(), &["links", "check"]);
+    assert!(
+        text(&check.stdout).contains(
+            "overview.md:1:1: bare mention \"Named environment\" (should link to named-environment)"
+        ),
+        "{}",
+        text(&check.stdout)
+    );
+
+    let output = run(dir.path(), &["links", "fix", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
+        "[Named environment](concepts/named-environment.md) isolates state. We train with [grpo](concepts/GRPO.md) in a [named environment](concepts/named-environment.md).\n"
+    );
+}
+
+#[test]
+fn links_fix_obsidian_keeps_mention_text_as_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    write_alias_fixture(
+        dir.path(),
+        "index = \"\"\n\n[[directories]]\npath = \"concepts\"\n",
+        "named environment",
+    );
+    std::fs::write(
+        dir.path().join("overview.md"),
+        "Named environment uses GRPO.\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["links", "fix", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
+        "[[named-environment|Named environment]] uses [[GRPO]].\n"
+    );
+}
+
+#[test]
+fn links_exclude_applies_to_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    write_alias_fixture(
+        dir.path(),
+        "index = \"\"\n\n[linking]\nexclude = [\"env\"]\n\n[[directories]]\npath = \"concepts\"\n",
+        "env",
+    );
+    std::fs::write(dir.path().join("overview.md"), "Set the env first.\n").unwrap();
+
+    let output = run(dir.path(), &["links", "check"]);
+    assert!(
+        !text(&output.stdout).contains("bare mention"),
+        "{}",
+        text(&output.stdout)
+    );
+}

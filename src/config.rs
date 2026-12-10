@@ -122,7 +122,7 @@ impl IgnoreConfig {
 /// Global linking behavior.
 #[derive(Debug, Clone)]
 pub struct LinkingConfig {
-    /// Page names to never auto-link.
+    /// Page names or aliases to never auto-link.
     pub exclude: HashSet<String>,
     /// Frontmatter field for per-page auto-link opt-out.
     pub autolink_field: String,

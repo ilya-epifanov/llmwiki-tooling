@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::ops::Range;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
@@ -7,34 +6,48 @@ use crate::markdown_document::{ClassifiedRange, RangeKind};
 use crate::page::PageId;
 use crate::splice;
 
-/// A bare concept mention found in prose that should be a wikilink.
+/// A phrase that auto-links to a page: its filename stem or one of its `aliases:`.
+#[derive(Debug)]
+pub struct AutolinkTerm {
+    pub phrase: PageId,
+    pub page: PageId,
+}
+
+/// A bare mention of an autolink phrase found in prose that should be a link.
 #[derive(Debug)]
 pub struct BareMention {
-    pub concept: PageId,
+    /// Page the matched phrase links to.
+    pub page: PageId,
     pub byte_range: Range<usize>,
     pub line: usize,
     pub col: usize,
 }
 
-/// Efficient multi-pattern matcher for auto-linkable page names.
-pub struct ConceptMatcher {
-    automaton: AhoCorasick,
-    concepts: Vec<PageId>,
+impl BareMention {
+    /// The matched prose, exactly as written in `source`.
+    pub fn text<'a>(&self, source: &'a str) -> &'a str {
+        &source[self.byte_range.clone()]
+    }
 }
 
-impl ConceptMatcher {
-    pub fn new(pages: &HashSet<PageId>) -> Self {
-        let concept_list: Vec<PageId> = pages.iter().cloned().collect();
-        let patterns: Vec<&str> = concept_list.iter().map(|c| c.as_str()).collect();
-        // Always case-insensitive since PageIds are normalized to lowercase
+/// Efficient multi-pattern matcher for autolink phrases.
+pub struct AutolinkMatcher {
+    automaton: AhoCorasick,
+    /// Target page for each pattern, indexed by pattern id.
+    pages: Vec<PageId>,
+}
+
+impl AutolinkMatcher {
+    pub fn new(terms: Vec<AutolinkTerm>) -> Self {
+        // Phrases are PageIds, normalized to ASCII lowercase.
         let automaton = AhoCorasickBuilder::new()
             .match_kind(MatchKind::LeftmostLongest)
             .ascii_case_insensitive(true)
-            .build(&patterns)
-            .expect("concept patterns are valid");
+            .build(terms.iter().map(|term| term.phrase.as_str()))
+            .expect("autolink phrases are valid patterns");
         Self {
             automaton,
-            concepts: concept_list,
+            pages: terms.into_iter().map(|term| term.page).collect(),
         }
     }
 
@@ -56,9 +69,9 @@ impl ConceptMatcher {
             let slice = &source[cr.byte_range.clone()];
 
             for mat in self.automaton.find_iter(slice) {
-                let concept = &self.concepts[mat.pattern().as_usize()];
+                let page = &self.pages[mat.pattern().as_usize()];
 
-                if concept == self_page {
+                if page == self_page {
                     continue;
                 }
 
@@ -97,7 +110,7 @@ impl ConceptMatcher {
                 let line_0 = splice::offset_to_line(&line_offsets, abs_start);
                 let col = abs_start - line_offsets[line_0];
                 mentions.push(BareMention {
-                    concept: concept.clone(),
+                    page: page.clone(),
                     byte_range: abs_start..abs_end,
                     line: line_0 + 1,
                     col: col + 1,
@@ -113,9 +126,21 @@ impl ConceptMatcher {
 mod tests {
     use super::*;
 
-    fn make_matcher(names: &[&str]) -> ConceptMatcher {
-        let concepts: HashSet<PageId> = names.iter().map(|&n| PageId::from(n)).collect();
-        ConceptMatcher::new(&concepts)
+    fn make_matcher(names: &[&str]) -> AutolinkMatcher {
+        make_alias_matcher(&names.iter().map(|&n| (n, n)).collect::<Vec<_>>())
+    }
+
+    /// Matcher from `(phrase, page)` pairs.
+    fn make_alias_matcher(terms: &[(&str, &str)]) -> AutolinkMatcher {
+        AutolinkMatcher::new(
+            terms
+                .iter()
+                .map(|&(phrase, page)| AutolinkTerm {
+                    phrase: PageId::from(phrase),
+                    page: PageId::from(page),
+                })
+                .collect(),
+        )
     }
 
     fn prose_range(start: usize, end: usize) -> ClassifiedRange {
@@ -132,7 +157,7 @@ mod tests {
         let ranges = vec![prose_range(0, source.len())];
         let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
         assert_eq!(mentions.len(), 1);
-        assert_eq!(mentions[0].concept.as_str(), "grpo");
+        assert_eq!(mentions[0].page.as_str(), "grpo");
     }
 
     #[test]
@@ -215,10 +240,30 @@ mod tests {
     #[test]
     fn case_insensitive_matching() {
         let source = "Use grpo for training.";
-        let concepts: HashSet<PageId> = ["GRPO"].iter().map(|&n| PageId::from(n)).collect();
-        let matcher = ConceptMatcher::new(&concepts);
+        let matcher = make_matcher(&["GRPO"]);
         let ranges = vec![prose_range(0, source.len())];
         let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
         assert_eq!(mentions.len(), 1);
+    }
+
+    #[test]
+    fn alias_mention_targets_its_page() {
+        let source = "Each named env is isolated.";
+        let matcher = make_alias_matcher(&[("named env", "named-environment")]);
+        let ranges = vec![prose_range(0, source.len())];
+        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].page.as_str(), "named-environment");
+        assert_eq!(mentions[0].text(source), "named env");
+    }
+
+    #[test]
+    fn skips_alias_mention_on_its_own_page() {
+        let source = "A named env is isolated.";
+        let matcher = make_alias_matcher(&[("named env", "named-environment")]);
+        let ranges = vec![prose_range(0, source.len())];
+        let mentions =
+            matcher.find_bare_mentions(source, &ranges, &PageId::from("named-environment"));
+        assert!(mentions.is_empty());
     }
 }

@@ -29,7 +29,8 @@ verbatim = ["raw-inputs/", "scraped/"]
 #
 # If ANY [[directories]] are declared, the default is replaced entirely.
 # autolink: pages here feed bare-mention auto-linking.
-# When true, filename stems become patterns for `wiki links check`.
+# When true, filename stems and `aliases:` frontmatter entries become patterns
+# for `wiki links check`.
 # Default: true
 [[directories]]
 path = "wiki"
@@ -66,7 +67,7 @@ link_style = "markdown"
 # Must be a positive integer and requires link_style = "markdown".
 reference_style_threshold = 2
 
-# Page names to never auto-link, even in autolink=true directories.
+# Page names or aliases to never auto-link, even in autolink=true directories.
 # Default: []
 exclude = ["the", "a", "an"]
 

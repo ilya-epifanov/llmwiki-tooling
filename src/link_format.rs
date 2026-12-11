@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
+use crate::config::ReferenceStyle;
 use crate::error::WikiError;
 use crate::markdown_document::MarkdownReferenceDefinition;
 use crate::markdown_links;
@@ -21,16 +22,49 @@ pub(crate) struct FormatOutcome {
 struct ResolvedLink {
     byte_range: Range<usize>,
     display_text: String,
+    /// Spelling of the target's stem or alias that `display_text` names, if any.
+    name: Option<String>,
+    /// Source character right after `byte_range`.
+    next_char: Option<char>,
     page: PageId,
     target_path: PathBuf,
     display_name: String,
     fragment: Option<LinkFragment>,
 }
 
+impl ResolvedLink {
+    fn new(
+        wiki: &Wiki,
+        source: &str,
+        byte_range: Range<usize>,
+        display_text: String,
+        page: &PageId,
+        target_path: &Path,
+        fragment: Option<LinkFragment>,
+    ) -> Self {
+        Self {
+            name: fragment
+                .is_none()
+                .then(|| wiki.link_name(page, &display_text).map(str::to_owned))
+                .flatten(),
+            next_char: source[byte_range.end..].chars().next(),
+            byte_range,
+            display_text,
+            page: page.clone(),
+            target_path: target_path.to_path_buf(),
+            display_name: wiki.display_name(page).unwrap_or(page.as_str()).to_owned(),
+            fragment,
+        }
+    }
+}
+
+/// A reference definition links can use: one already in the document, or one
+/// to append.
 struct GeneratedDefinition {
     key: (PageId, Option<LinkFragment>),
     label: String,
     destination: String,
+    existing: bool,
 }
 
 pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOutcome, WikiError> {
@@ -58,14 +92,15 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
             continue;
         };
         converted_reference_labels.extend(link.reference_label.clone());
-        resolved.push(ResolvedLink {
-            byte_range: link.byte_range.clone(),
-            display_text: link.display_text.clone(),
-            page: page.clone(),
-            target_path: target_path.clone(),
-            display_name: wiki.display_name(page).unwrap_or(page.as_str()).to_owned(),
+        resolved.push(ResolvedLink::new(
+            wiki,
+            source,
+            link.byte_range.clone(),
+            link.display_text.clone(),
+            page,
+            target_path,
             fragment,
-        });
+        ));
     }
 
     let target_counts = count_targets(resolved.iter().map(|link| &link.page));
@@ -86,18 +121,18 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
                         .count()
         })
         .collect::<Vec<_>>();
-    let mut reserved_labels = document
-        .reference_definitions()
-        .iter()
-        .filter(|definition| {
-            !removable_definitions
-                .iter()
-                .any(|removed| removed.byte_range == definition.byte_range)
-        })
-        .map(|definition| definition.label.clone())
-        .collect::<Vec<_>>();
-
-    let mut definitions = Vec::new();
+    let (mut definitions, mut reserved_labels) = kept_definitions(
+        wiki,
+        file_path,
+        document
+            .reference_definitions()
+            .iter()
+            .filter(|definition| {
+                !removable_definitions
+                    .iter()
+                    .any(|removed| removed.byte_range == definition.byte_range)
+            }),
+    );
     let mut edits = Vec::new();
     for link in &resolved {
         let replacement = render_link(
@@ -117,13 +152,7 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
         edits.push((definition_line_range(source, definition), String::new()));
     }
 
-    append_definitions(
-        source,
-        &mut edits,
-        definitions
-            .iter()
-            .map(|definition| (definition.label.as_str(), definition.destination.as_str())),
-    );
+    append_definitions(source, &mut edits, &definitions);
 
     if splice::apply(source, &edits) == source {
         edits.clear();
@@ -140,21 +169,19 @@ pub(crate) fn format_mentions(
     let source = document.source();
     let links = mentions
         .iter()
-        .map(|mention| ResolvedLink {
-            byte_range: mention.link_range(source, document.unresolved_references()),
-            // The matched prose stays as the link text; it may differ from the
-            // page name in case or be an alias.
-            display_text: mention.text(source).to_owned(),
-            page: mention.page.clone(),
-            target_path: wiki
-                .get(&mention.page)
-                .expect("autolink candidate remains a managed page")
-                .clone(),
-            display_name: wiki
-                .display_name(&mention.page)
-                .unwrap_or(mention.page.as_str())
-                .to_owned(),
-            fragment: None,
+        .map(|mention| {
+            ResolvedLink::new(
+                wiki,
+                source,
+                mention.link_range(source, document.unresolved_references()),
+                // The matched prose stays as the link text; it may differ from
+                // the page name in case or be an alias.
+                mention.text(source).to_owned(),
+                &mention.page,
+                wiki.get(&mention.page)
+                    .expect("autolink candidate remains a managed page"),
+                None,
+            )
         })
         .collect::<Vec<_>>();
     let existing_targets = document
@@ -163,13 +190,8 @@ pub(crate) fn format_mentions(
         .filter_map(|link| wiki.resolve_internal_link(file_path, link))
         .map(|(page, _)| page);
     let target_counts = count_targets(existing_targets.chain(links.iter().map(|link| &link.page)));
-    let mut reserved_labels = document
-        .reference_definitions()
-        .iter()
-        .map(|definition| definition.label.clone())
-        .collect::<Vec<_>>();
-
-    let mut definitions = Vec::new();
+    let (mut definitions, mut reserved_labels) =
+        kept_definitions(wiki, file_path, document.reference_definitions().iter());
     let mut edits = links
         .iter()
         .map(|link| {
@@ -184,14 +206,34 @@ pub(crate) fn format_mentions(
             (link.byte_range.clone(), replacement)
         })
         .collect::<Vec<_>>();
-    append_definitions(
-        source,
-        &mut edits,
-        definitions
-            .iter()
-            .map(|definition| (definition.label.as_str(), definition.destination.as_str())),
-    );
+    append_definitions(source, &mut edits, &definitions);
     Ok(edits)
+}
+
+/// Definitions that stay in the document: those pointing at a page without a
+/// fragment become reusable entries, and every label stays reserved.
+fn kept_definitions<'a>(
+    wiki: &Wiki,
+    file_path: &Path,
+    kept: impl Iterator<Item = &'a MarkdownReferenceDefinition>,
+) -> (Vec<GeneratedDefinition>, Vec<String>) {
+    let mut definitions = Vec::new();
+    let mut labels = Vec::new();
+    for definition in kept {
+        labels.push(definition.label.clone());
+        if definition.destination.contains('#') {
+            continue;
+        }
+        if let Some((page, _)) = wiki.resolve_path(file_path, &definition.destination) {
+            definitions.push(GeneratedDefinition {
+                key: (page.clone(), None),
+                label: definition.label.clone(),
+                destination: definition.destination.clone(),
+                existing: true,
+            });
+        }
+    }
+    (definitions, labels)
 }
 
 fn count_targets<'a>(pages: impl Iterator<Item = &'a PageId>) -> HashMap<PageId, usize> {
@@ -201,8 +243,8 @@ fn count_targets<'a>(pages: impl Iterator<Item = &'a PageId>) -> HashMap<PageId,
     })
 }
 
-/// Render `link` in the configured style. Markdown links switch to reference
-/// style once their target reaches `reference_style_threshold` in the document.
+/// Render `link` in the configured style. Markdown links switch to Reference
+/// style once their target reaches the configured threshold in the document.
 fn render_link(
     file_path: &Path,
     wiki: &Wiki,
@@ -213,24 +255,37 @@ fn render_link(
 ) -> String {
     match wiki.config().linking.link_style {
         LinkStyle::Obsidian => obsidian_link(link),
-        LinkStyle::Markdown => {
-            let threshold = wiki.config().linking.reference_style_threshold;
-            if threshold.is_some_and(|threshold| target_counts[&link.page] >= threshold.get()) {
-                reference_link(file_path, wiki, link, definitions, reserved_labels)
-            } else {
-                inline_markdown_link(file_path, wiki, link)
+        LinkStyle::Markdown => match wiki.config().linking.reference_links {
+            Some(references) if target_counts[&link.page] >= references.threshold.get() => {
+                reference_link(
+                    file_path,
+                    wiki,
+                    link,
+                    references.style,
+                    definitions,
+                    reserved_labels,
+                )
             }
-        }
+            _ => inline_markdown_link(file_path, wiki, link),
+        },
     }
 }
 
-fn append_definitions<'a>(
+fn append_definitions(
     source: &str,
     edits: &mut Vec<(Range<usize>, String)>,
-    definitions: impl Iterator<Item = (&'a str, &'a str)>,
+    definitions: &[GeneratedDefinition],
 ) {
     let footer = definitions
-        .map(|(label, destination)| format!("[{}]: {destination}\n", escape_reference_label(label)))
+        .iter()
+        .filter(|definition| !definition.existing)
+        .map(|definition| {
+            format!(
+                "[{}]: {}\n",
+                escape_reference_label(&definition.label),
+                definition.destination
+            )
+        })
         .collect::<String>();
     if footer.is_empty() {
         return;
@@ -301,32 +356,93 @@ fn reference_link(
     file_path: &Path,
     wiki: &Wiki,
     link: &ResolvedLink,
+    style: ReferenceStyle,
     definitions: &mut Vec<GeneratedDefinition>,
     reserved_labels: &mut Vec<String>,
 ) -> String {
     let key = (link.page.clone(), link.fragment.clone());
-    let label = definitions
-        .iter()
-        .find(|definition| definition.key == key)
-        .map(|definition| definition.label.clone())
-        .unwrap_or_else(|| {
-            let label = unique_reference_label(
-                logical_label(&link.display_name, link.fragment.as_ref()),
+    let shortcut_label = match style {
+        ReferenceStyle::Shortcut => link.name.as_deref().and_then(|name| {
+            claim_label(
+                name,
+                &key,
+                file_path,
+                wiki,
+                link,
+                definitions,
                 reserved_labels,
-            );
-            reserved_labels.push(label.clone());
-            definitions.push(GeneratedDefinition {
-                key,
-                label: label.clone(),
-                destination: markdown_destination(file_path, wiki, link),
-            });
-            label
-        });
-    let label = escape_reference_label(&label);
-    if link.display_text == label {
-        format!("[{label}]")
+            )
+        }),
+        ReferenceStyle::Full => None,
+    };
+    let label = shortcut_label.unwrap_or_else(|| {
+        definitions
+            .iter()
+            .find(|definition| definition.key == key)
+            .map(|definition| definition.label.clone())
+            .unwrap_or_else(|| {
+                let label = unique_reference_label(
+                    logical_label(&link.display_name, link.fragment.as_ref()),
+                    reserved_labels,
+                );
+                reserved_labels.push(label.clone());
+                definitions.push(GeneratedDefinition {
+                    key,
+                    label: label.clone(),
+                    destination: markdown_destination(file_path, wiki, link),
+                    existing: false,
+                });
+                label
+            })
+    });
+    reference_text(&link.display_text, &label, link.next_char)
+}
+
+/// Label `name` for links to `key`: reuse its definition, or add one if the
+/// label is free. `None` if `name` already labels a different target.
+fn claim_label(
+    name: &str,
+    key: &(PageId, Option<LinkFragment>),
+    file_path: &Path,
+    wiki: &Wiki,
+    link: &ResolvedLink,
+    definitions: &mut Vec<GeneratedDefinition>,
+    reserved_labels: &mut Vec<String>,
+) -> Option<String> {
+    if let Some(definition) = definitions
+        .iter()
+        .find(|definition| reference_labels_match(&definition.label, name))
+    {
+        return (definition.key == *key).then(|| definition.label.clone());
+    }
+    if reserved_labels
+        .iter()
+        .any(|label| reference_labels_match(label, name))
+    {
+        return None;
+    }
+    reserved_labels.push(name.to_owned());
+    definitions.push(GeneratedDefinition {
+        key: key.clone(),
+        label: name.to_owned(),
+        destination: markdown_destination(file_path, wiki, link),
+        existing: false,
+    });
+    Some(name.to_owned())
+}
+
+/// Reference link source for `text` using `label`. Text that matches the label
+/// uses the shortcut form `[text]`, or the collapsed form `[text][]` when the
+/// next character would make `[text]` parse as a different construct:
+/// `(` an inline link, `[` a full reference, `:` a definition.
+fn reference_text(text: &str, label: &str, next_char: Option<char>) -> String {
+    if !reference_labels_match(label, text) {
+        return format!("[{text}][{}]", escape_reference_label(label));
+    }
+    if matches!(next_char, Some('(' | '[' | ':')) {
+        format!("[{text}][]")
     } else {
-        format!("[{}][{label}]", link.display_text)
+        format!("[{text}]")
     }
 }
 

@@ -67,6 +67,15 @@ link_style = "markdown"
 # Must be a positive integer and requires link_style = "markdown".
 reference_style_threshold = 2
 
+# Form of Reference-style links. Requires reference_style_threshold.
+# "full": [text][label], labelled by page name.
+# "shortcut": [text] with a definition labelled by the text, when the text is the
+#   target's page name or an alias. Uses [text][] where [text] alone would parse as
+#   something else (before "(", "[" or ":"). Other links use the full form, as do
+#   links whose label is already defined for a different target.
+# Default: "full"
+reference_style = "full"
+
 # Page names or aliases to never auto-link, even in autolink=true directories.
 # Default: []
 exclude = ["the", "a", "an"]

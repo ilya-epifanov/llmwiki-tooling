@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - first-class Obsidian and Markdown internal-link parsing
 - explicit repository-configured link formatting with optional Reference-style links
 - bare-mention auto-linking also matches frontmatter `aliases:`, so page files can use names like `named-environment.md`
+- `reference_style = "shortcut"` writes Reference-style links as `[text]` when the text is the target's page name or an alias
 
 ### Changed
 
@@ -22,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - allow unmanaged path-addressed Markdown to share filename stems with managed pages
 - `links fix` keeps the mention's original text, including capitalization, as the link text
+- Reference-style links reuse an existing definition for the same page instead of adding a numbered duplicate
+- `links format` no longer leaves a stray `[]` when it rewrites a collapsed reference link `[text][]`
+- generated `[text]` links that would parse as something else, such as before `(`, are written as `[text][]`
 - `links fix` replaces a hand-typed `[mention]` or `[mention][]` that has no definition, instead of nesting a new link inside its brackets
 
 ## [0.3.0](https://github.com/ilya-epifanov/llmwiki-tooling/compare/v0.2.0...v0.3.0) - 2026-07-05

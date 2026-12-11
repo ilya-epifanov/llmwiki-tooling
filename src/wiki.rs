@@ -66,7 +66,14 @@ impl WikiRoot {
 }
 
 type TargetMap = HashMap<PageId, PathBuf>;
-type AliasMap = HashMap<PageId, PageId>;
+type AliasMap = HashMap<PageId, Alias>;
+
+/// A frontmatter alias: the page it names and its spelling as written.
+#[derive(Debug)]
+struct Alias {
+    page: PageId,
+    name: String,
+}
 
 fn frontmatter_aliases(path: &Path, document: &MarkdownDocument) -> Result<Vec<String>, WikiError> {
     let Some(fm) = document
@@ -178,8 +185,15 @@ impl Wiki {
                         path2: rel_path.clone(),
                     });
                 }
-                if let Some(existing_id) = aliases.insert(alias_id.clone(), page_id.clone())
-                    && existing_id != page_id
+                if let Some(Alias {
+                    page: existing_id, ..
+                }) = aliases.insert(
+                    alias_id.clone(),
+                    Alias {
+                        page: page_id.clone(),
+                        name: alias,
+                    },
+                ) && existing_id != page_id
                 {
                     let existing = targets.get(&existing_id).expect("alias target exists");
                     return Err(WikiError::DuplicatePageName {
@@ -224,7 +238,20 @@ impl Wiki {
         self.targets
             .get_key_value(id)
             .map(|(canonical, _)| canonical)
-            .or_else(|| self.aliases.get(id))
+            .or_else(|| self.aliases.get(id).map(|alias| &alias.page))
+    }
+
+    /// The spelling of `page`'s filename stem or alias that `text` names,
+    /// ignoring ASCII case. `None` if `text` names no phrase of `page`.
+    pub fn link_name(&self, page: &PageId, text: &str) -> Option<&str> {
+        let id = PageId::from(text);
+        if &id == page {
+            return self.display_name(page);
+        }
+        self.aliases
+            .get(&id)
+            .filter(|alias| &alias.page == page)
+            .map(|alias| alias.name.as_str())
     }
 
     /// Find a page target by filename stem or Obsidian alias.
@@ -249,26 +276,30 @@ impl Wiki {
                 let canonical = self.canonical_id(page)?;
                 Some((canonical, self.targets.get(canonical)?))
             }
-            InternalLinkTarget::Path(path) => {
-                let source = self.rel_path(source_path);
-                let target = if path.is_empty() {
-                    source.to_path_buf()
-                } else {
-                    let decoded = markdown_links::decode_url_path(path)?;
-                    if Path::new(&decoded).is_absolute() {
-                        return None;
-                    }
-                    markdown_links::normalize_path(
-                        source
-                            .parent()
-                            .unwrap_or_else(|| Path::new(""))
-                            .join(decoded),
-                    )
-                };
-                let (path, page) = self.path_ids.get_key_value(&target)?;
-                Some((page, path))
-            }
+            InternalLinkTarget::Path(path) => self.resolve_path(source_path, path),
         }
+    }
+
+    /// Resolve a URL-encoded Markdown link path, without fragment, relative to
+    /// `source_path`.
+    pub fn resolve_path(&self, source_path: &Path, path: &str) -> Option<(&PageId, &PathBuf)> {
+        let source = self.rel_path(source_path);
+        let target = if path.is_empty() {
+            source.to_path_buf()
+        } else {
+            let decoded = markdown_links::decode_url_path(path)?;
+            if Path::new(&decoded).is_absolute() {
+                return None;
+            }
+            markdown_links::normalize_path(
+                source
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""))
+                    .join(decoded),
+            )
+        };
+        let (path, page) = self.path_ids.get_key_value(&target)?;
+        Some((page, path))
     }
 
     /// Get the display name for a page target (original filename case from rel_path).
@@ -312,6 +343,7 @@ impl Wiki {
         let aliases = self
             .aliases
             .iter()
+            .map(|(phrase, alias)| (phrase, &alias.page))
             .filter(|(_, page)| pages.contains(*page));
         Ok(stems
             .chain(aliases)

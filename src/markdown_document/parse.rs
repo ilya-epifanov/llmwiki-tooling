@@ -167,9 +167,9 @@ pub(super) fn extract_unresolved_references(source: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let callback = |link: pulldown_cmark::BrokenLink<'_>| {
         match link.link_type {
-            LinkType::Shortcut => spans.push(link.span),
-            // pulldown-cmark's span stops before the empty `[]` label.
-            LinkType::Collapsed => spans.push(link.span.start..link.span.end + "[]".len()),
+            LinkType::Shortcut | LinkType::Collapsed => {
+                spans.push(full_link_span(link.span, link.link_type));
+            }
             _ => {}
         }
         None
@@ -224,6 +224,15 @@ pub(super) fn extract_internal_links(source: &str) -> Vec<InternalLinkOccurrence
         .collect()
 }
 
+/// pulldown-cmark's range for a collapsed reference `[text][]` stops before
+/// the empty `[]` label; extend it to cover the whole link.
+fn full_link_span(range: Range<usize>, link_type: LinkType) -> Range<usize> {
+    match link_type {
+        LinkType::Collapsed | LinkType::CollapsedUnknown => range.start..range.end + "[]".len(),
+        _ => range,
+    }
+}
+
 fn internal_link(
     source: &str,
     range: Range<usize>,
@@ -232,6 +241,7 @@ fn internal_link(
     reference_id: &str,
     embed: bool,
 ) -> Option<InternalLinkOccurrence> {
+    let range = full_link_span(range, link_type);
     let markup = &source[range.clone()];
     let (style, target, fragment) = match link_type {
         LinkType::WikiLink { .. } => {
@@ -742,5 +752,13 @@ mod tests {
             .map(|span| &source[span])
             .collect::<Vec<_>>();
         assert_eq!(spans, ["[shortcut]", "[collapsed][]"]);
+    }
+
+    #[test]
+    fn collapsed_link_range_includes_empty_label() {
+        let source = "See [Page][] now.\n\n[Page]: Page.md\n";
+        let links = extract_internal_links(source);
+        assert_eq!(&source[links[0].byte_range.clone()], "[Page][]");
+        assert_eq!(links[0].display_text, "Page");
     }
 }

@@ -58,7 +58,7 @@ llmwiki-tool setup example-config    # Output annotated wiki.toml with all optio
 
 Internal links are scanned repo-wide across non-verbatim Markdown. Obsidian links resolve configured pages by filename stem or `aliases:` frontmatter; regular Markdown links resolve any scanned file by its relative `.md` path. Configured page names and aliases remain repository-wide and case-insensitively unique. Unmanaged files may share those stems because they are path-addressed only.
 
-Both styles are always accepted, including mixed documents. `[linking].link_style` controls newly generated links and the explicit `links format` command; unrelated commands preserve existing syntax. Markdown repositories may set `reference_style_threshold` to use Reference-style links when one document links to the same target page repeatedly.
+Both styles are always accepted, including mixed documents. `[linking].link_style` controls newly generated links and the explicit `links format` command; unrelated commands preserve existing syntax. Markdown repositories may set `reference_style_threshold` to use Reference-style links when one document links to the same target page repeatedly. With `reference_style = "shortcut"` (and a threshold of 1 for every link), a link whose text is the target's page name or an alias is written as `[compute job]`, with one definition per label at the end of the file, so the source reads like the rendered text.
 
 Page categories:
 

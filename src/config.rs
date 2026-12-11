@@ -128,8 +128,30 @@ pub struct LinkingConfig {
     pub autolink_field: String,
     /// Style used for generated and explicitly formatted internal links.
     pub link_style: LinkStyle,
-    /// Per-document target count that selects Reference-style Markdown links.
-    pub reference_style_threshold: Option<NonZeroUsize>,
+    /// When generated Markdown links use Reference style, and in which form.
+    /// `None` means always inline.
+    pub reference_links: Option<ReferenceLinks>,
+}
+
+/// Reference-style Markdown link settings. Only valid with Markdown link style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceLinks {
+    /// Per-document target count that selects Reference style.
+    pub threshold: NonZeroUsize,
+    pub style: ReferenceStyle,
+}
+
+/// Form of generated Reference-style links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReferenceStyle {
+    /// `[text][label]`, labelled by page name.
+    #[default]
+    Full,
+    /// `[text]` with a definition labelled by the text, when the text is the
+    /// target's page name or an alias; `[text][]` where `[text]` alone would
+    /// parse differently. Other links use the full form.
+    Shortcut,
 }
 
 /// Wiki-wide structural check severities.
@@ -300,6 +322,8 @@ struct RawLinkingConfig {
     link_style: LinkStyle,
     #[serde(default)]
     reference_style_threshold: Option<NonZeroUsize>,
+    #[serde(default)]
+    reference_style: Option<ReferenceStyle>,
 }
 
 fn default_autolink_field() -> String {
@@ -416,7 +440,7 @@ impl WikiConfig {
                 exclude: HashSet::new(),
                 autolink_field: default_autolink_field(),
                 link_style: LinkStyle::Obsidian,
-                reference_style_threshold: None,
+                reference_links: None,
             },
             checks: ChecksConfig {
                 broken_links: Severity::Error,
@@ -471,11 +495,26 @@ impl WikiConfig {
                 "reference_style_threshold requires markdown link_style".to_owned(),
             ));
         }
+        let reference_links = match (
+            raw.linking.reference_style_threshold,
+            raw.linking.reference_style,
+        ) {
+            (None, Some(_)) => {
+                return Err(ConfigError::Validation(
+                    "reference_style requires reference_style_threshold".to_owned(),
+                ));
+            }
+            (None, None) => None,
+            (Some(threshold), style) => Some(ReferenceLinks {
+                threshold,
+                style: style.unwrap_or_default(),
+            }),
+        };
         let linking = LinkingConfig {
             exclude: raw.linking.exclude.into_iter().collect(),
             autolink_field: raw.linking.autolink_field,
             link_style: raw.linking.link_style,
-            reference_style_threshold: raw.linking.reference_style_threshold,
+            reference_links,
         };
 
         let checks = ChecksConfig {
@@ -677,12 +716,40 @@ path = "wiki"
 
         assert_eq!(config.linking.link_style, LinkStyle::Markdown);
         assert_eq!(
-            config
-                .linking
-                .reference_style_threshold
-                .map(NonZeroUsize::get),
-            Some(2)
+            config.linking.reference_links,
+            Some(ReferenceLinks {
+                threshold: NonZeroUsize::new(2).unwrap(),
+                style: ReferenceStyle::Full,
+            })
         );
+    }
+
+    #[test]
+    fn parses_shortcut_reference_style() {
+        let raw: RawConfig = toml::from_str(
+            "[linking]\nlink_style = \"markdown\"\nreference_style_threshold = 1\nreference_style = \"shortcut\"\n",
+        )
+        .unwrap();
+        let config = WikiConfig::from_raw(raw).unwrap();
+
+        assert_eq!(
+            config.linking.reference_links.map(|links| links.style),
+            Some(ReferenceStyle::Shortcut)
+        );
+    }
+
+    #[test]
+    fn rejects_reference_style_without_threshold() {
+        let raw: RawConfig = toml::from_str(
+            "[linking]\nlink_style = \"markdown\"\nreference_style = \"shortcut\"\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            WikiConfig::from_raw(raw),
+            Err(ConfigError::Validation(message))
+                if message.contains("reference_style requires reference_style_threshold")
+        ));
     }
 
     #[test]
@@ -791,7 +858,7 @@ severity = "warn"
                 exclude: HashSet::new(),
                 autolink_field: "autolink".to_owned(),
                 link_style: LinkStyle::Obsidian,
-                reference_style_threshold: None,
+                reference_links: None,
             },
             checks: ChecksConfig {
                 broken_links: Severity::Error,

@@ -63,7 +63,8 @@ This generates a starting-point wiki.toml. Edit it to customize:
   to be useful auto-link patterns (dates, identifiers, compound slugs)
 - Set `[linking].link_style` to `obsidian` or `markdown`
 - For Markdown links, set `reference_style_threshold` only when repeated targets
-  should use Reference-style links
+  should use Reference-style links; add `reference_style = "shortcut"` to write
+  `[page name]` links with definitions instead of `[text][label]`
 - Link unmanaged Markdown by relative path; use Obsidian names and aliases only
   for configured pages
 - Add `[[rules]]` for required sections, required frontmatter, mirror parity

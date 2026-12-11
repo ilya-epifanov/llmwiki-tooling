@@ -785,3 +785,90 @@ fn links_fix_replaces_unresolved_bracketed_mention() {
         "Typed [named environment](concepts/named-environment.md) and [GRPO](concepts/GRPO.md) by hand, unlike [N/A].\n"
     );
 }
+
+/// Markdown wiki using shortcut references for every link, with
+/// `docs/concepts/compute-job.md` (aliases `compute job`, `compute jobs`) and
+/// `docs/concepts/compute-job-lease.md` (alias `compute job lease`).
+fn write_shortcut_fixture(root: &Path) {
+    std::fs::create_dir_all(root.join("docs/concepts")).unwrap();
+    std::fs::create_dir_all(root.join("docs/architecture")).unwrap();
+    std::fs::write(
+        root.join("wiki.toml"),
+        "index = \"\"\n\n[linking]\nlink_style = \"markdown\"\nreference_style_threshold = 1\nreference_style = \"shortcut\"\n\n[[directories]]\npath = \"docs\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("docs/concepts/compute-job.md"),
+        "---\naliases: [compute job, compute jobs]\n---\n# Compute job\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("docs/concepts/compute-job-lease.md"),
+        "---\naliases: [compute job lease]\n---\n# Compute job lease\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn links_fix_writes_shortcut_references() {
+    let dir = tempfile::tempdir().unwrap();
+    write_shortcut_fixture(dir.path());
+    let page = dir.path().join("docs/architecture/jobs.md");
+    std::fs::write(
+        &page,
+        "A compute job holds a compute job lease. Compute jobs end in a final state.\nSome compute job(s) run.\nCompute job: a unit of work.\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["links", "fix", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(&page).unwrap(),
+        "A [compute job] holds a [compute job lease]. [Compute jobs] end in a final state.\nSome [compute job][](s) run.\n[Compute job][]: a unit of work.\n\n[compute job]: ../concepts/compute-job.md\n[compute job lease]: ../concepts/compute-job-lease.md\n[compute jobs]: ../concepts/compute-job.md\n"
+    );
+
+    let format = run(dir.path(), &["links", "format"]);
+    assert!(
+        text(&format.stderr).contains("no links to format"),
+        "{}",
+        text(&format.stderr)
+    );
+}
+
+#[test]
+fn links_format_converts_to_shortcut_references() {
+    let dir = tempfile::tempdir().unwrap();
+    write_shortcut_fixture(dir.path());
+    let page = dir.path().join("docs/architecture/jobs.md");
+    std::fs::write(
+        &page,
+        "See [compute job](../concepts/compute-job.md), [compute job][compute-job] and [the job](../concepts/compute-job.md).\n\n[compute-job]: ../concepts/compute-job.md\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["links", "format", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(&page).unwrap(),
+        "See [compute job], [compute job] and [the job][compute job].\n\n[compute job]: ../concepts/compute-job.md\n"
+    );
+}
+
+#[test]
+fn links_fix_keeps_full_form_when_label_points_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    write_shortcut_fixture(dir.path());
+    let page = dir.path().join("docs/architecture/jobs.md");
+    std::fs::write(
+        &page,
+        "Uses compute job.\n\n[compute job]: ../concepts/compute-job-lease.md\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["links", "fix", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(&page).unwrap(),
+        "Uses [compute job][compute-job].\n\n[compute job]: ../concepts/compute-job-lease.md\n\n[compute-job]: ../concepts/compute-job.md\n"
+    );
+}

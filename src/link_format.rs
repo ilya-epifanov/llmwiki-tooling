@@ -141,7 +141,7 @@ pub(crate) fn format_mentions(
     let links = mentions
         .iter()
         .map(|mention| ResolvedLink {
-            byte_range: mention.byte_range.clone(),
+            byte_range: mention.link_range(source, document.unresolved_references()),
             // The matched prose stays as the link text; it may differ from the
             // page name in case or be an alias.
             display_text: mention.text(source).to_owned(),

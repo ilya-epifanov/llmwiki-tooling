@@ -763,3 +763,25 @@ fn links_exclude_applies_to_aliases() {
         text(&output.stdout)
     );
 }
+
+#[test]
+fn links_fix_replaces_unresolved_bracketed_mention() {
+    let dir = tempfile::tempdir().unwrap();
+    write_alias_fixture(
+        dir.path(),
+        "index = \"\"\n\n[linking]\nlink_style = \"markdown\"\n\n[[directories]]\npath = \"concepts\"\n",
+        "named environment",
+    );
+    std::fs::write(
+        dir.path().join("overview.md"),
+        "Typed [named environment] and [GRPO][] by hand, unlike [N/A].\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["links", "fix", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
+        "Typed [named environment](concepts/named-environment.md) and [GRPO](concepts/GRPO.md) by hand, unlike [N/A].\n"
+    );
+}

@@ -161,6 +161,23 @@ pub(super) fn classify_ranges(source: &str) -> Vec<ClassifiedRange> {
     ranges
 }
 
+/// Source spans of shortcut (`[text]`) and collapsed (`[text][]`) references
+/// that have no matching definition. CommonMark renders them as plain text.
+pub(super) fn extract_unresolved_references(source: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let callback = |link: pulldown_cmark::BrokenLink<'_>| {
+        match link.link_type {
+            LinkType::Shortcut => spans.push(link.span),
+            // pulldown-cmark's span stops before the empty `[]` label.
+            LinkType::Collapsed => spans.push(link.span.start..link.span.end + "[]".len()),
+            _ => {}
+        }
+        None
+    };
+    Parser::new_with_broken_link_callback(source, parser_options(), Some(callback)).for_each(drop);
+    spans
+}
+
 /// Extract all wikilink occurrences from the source.
 pub(super) fn extract_wikilinks(source: &str) -> Vec<WikilinkOccurrence> {
     extract_internal_links(source)
@@ -715,5 +732,15 @@ mod tests {
         assert_eq!(block_ids.len(), 2);
         assert_eq!(block_ids[0].as_str(), "method-comparison");
         assert_eq!(block_ids[1].as_str(), "inline-block");
+    }
+
+    #[test]
+    fn unresolved_references_cover_their_brackets() {
+        let source = "A [shortcut] and [collapsed][] and [defined] and [full][missing].\n\n[defined]: x.md\n";
+        let spans = extract_unresolved_references(source)
+            .into_iter()
+            .map(|span| &source[span])
+            .collect::<Vec<_>>();
+        assert_eq!(spans, ["[shortcut]", "[collapsed][]"]);
     }
 }

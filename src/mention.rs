@@ -28,6 +28,20 @@ impl BareMention {
     pub fn text<'a>(&self, source: &'a str) -> &'a str {
         &source[self.byte_range.clone()]
     }
+
+    /// Source range a link for this mention replaces. This is the mention
+    /// itself, or the whole `[mention]` / `[mention][]` when the author already
+    /// bracketed it as a reference that has no definition.
+    pub fn link_range(&self, source: &str, unresolved_references: &[Range<usize>]) -> Range<usize> {
+        unresolved_references
+            .iter()
+            .find(|span| {
+                span.start + 1 == self.byte_range.start
+                    && matches!(source.get(self.byte_range.end..span.end), Some("]" | "][]"))
+            })
+            .unwrap_or(&self.byte_range)
+            .clone()
+    }
 }
 
 /// Efficient multi-pattern matcher for autolink phrases.
@@ -265,5 +279,19 @@ mod tests {
         let mentions =
             matcher.find_bare_mentions(source, &ranges, &PageId::from("named-environment"));
         assert!(mentions.is_empty());
+    }
+
+    #[test]
+    fn link_range_covers_unresolved_brackets() {
+        let source = "A [GRPO] and [GRPO][] and [GRPO run] and GRPO.";
+        let matcher = make_matcher(&["GRPO"]);
+        let ranges = vec![prose_range(0, source.len())];
+        let unresolved = [2..8, 13..21, 26..36];
+        let replaced = matcher
+            .find_bare_mentions(source, &ranges, &PageId::from("other"))
+            .iter()
+            .map(|mention| &source[mention.link_range(source, &unresolved)])
+            .collect::<Vec<_>>();
+        assert_eq!(replaced, ["[GRPO]", "[GRPO][]", "GRPO", "GRPO"]);
     }
 }

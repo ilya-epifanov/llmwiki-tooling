@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - allow unmanaged path-addressed Markdown to share filename stems with managed pages
 - `links fix` keeps the mention's original text, including capitalization, as the link text
+- `links fix` replaces a hand-typed `[mention]` or `[mention][]` that has no definition, instead of nesting a new link inside its brackets
 
 ## [0.3.0](https://github.com/ilya-epifanov/llmwiki-tooling/compare/v0.2.0...v0.3.0) - 2026-07-05
 

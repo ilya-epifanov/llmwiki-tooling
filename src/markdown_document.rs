@@ -67,6 +67,7 @@ pub struct MarkdownDocument {
     markdown_links: OnceCell<Vec<MarkdownLinkDestination>>,
     reference_definitions: OnceCell<Vec<MarkdownReferenceDefinition>>,
     classified_ranges: OnceCell<Vec<ClassifiedRange>>,
+    unresolved_references: OnceCell<Vec<Range<usize>>>,
     block_ids: OnceCell<Vec<BlockId>>,
 }
 
@@ -81,6 +82,7 @@ impl MarkdownDocument {
             markdown_links: OnceCell::new(),
             reference_definitions: OnceCell::new(),
             classified_ranges: OnceCell::new(),
+            unresolved_references: OnceCell::new(),
             block_ids: OnceCell::new(),
         }
     }
@@ -149,6 +151,12 @@ impl MarkdownDocument {
     pub fn reference_definitions(&self) -> &[MarkdownReferenceDefinition] {
         self.reference_definitions
             .get_or_init(|| parse::extract_reference_definitions(&self.source))
+    }
+
+    /// Source spans of `[text]` and `[text][]` references with no definition.
+    pub fn unresolved_references(&self) -> &[Range<usize>] {
+        self.unresolved_references
+            .get_or_init(|| parse::extract_unresolved_references(&self.source))
     }
 
     pub fn classified_ranges(&self) -> &[ClassifiedRange] {

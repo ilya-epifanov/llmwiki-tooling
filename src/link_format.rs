@@ -2,12 +2,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
-
 use crate::config::ReferenceStyle;
 use crate::error::WikiError;
 use crate::markdown_document::MarkdownReferenceDefinition;
-use crate::markdown_links;
+use crate::markdown_links::{self, escape_reference_label, reference_labels_match};
 use crate::mention::BareMention;
 use crate::page::{InternalLinkOccurrence, LinkFragment, LinkStyle, PageId};
 use crate::splice;
@@ -104,7 +102,7 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
     }
 
     let target_counts = count_targets(resolved.iter().map(|link| &link.page));
-    let reference_uses = reference_use_labels(source);
+    let reference_uses = document.reference_uses();
     let removable_definitions = document
         .reference_definitions()
         .iter()
@@ -513,40 +511,6 @@ fn unique_reference_label(base: String, reserved: &[String]) -> String {
         }
     }
     unreachable!()
-}
-
-fn reference_labels_match(left: &str, right: &str) -> bool {
-    // ponytail: pairwise parser lookups are enough for document-sized label sets;
-    // retain normalized keys if repositories reach thousands of definitions.
-    let source = format!("[{}]: /target\n", escape_reference_label(left));
-    Parser::new(&source)
-        .reference_definitions()
-        .get(right)
-        .is_some()
-}
-
-fn escape_reference_label(label: &str) -> String {
-    label
-        .replace('\\', "\\\\")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
-}
-
-fn reference_use_labels(source: &str) -> Vec<String> {
-    Parser::new_ext(source, Options::ENABLE_WIKILINKS)
-        .filter_map(|event| match event {
-            Event::Start(Tag::Link { link_type, id, .. })
-            | Event::Start(Tag::Image { link_type, id, .. })
-                if matches!(
-                    link_type,
-                    LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
-                ) =>
-            {
-                Some(id.to_string())
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 fn definition_line_range(source: &str, definition: &MarkdownReferenceDefinition) -> Range<usize> {

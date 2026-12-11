@@ -66,6 +66,7 @@ pub struct MarkdownDocument {
     internal_links: OnceCell<Vec<InternalLinkOccurrence>>,
     markdown_links: OnceCell<Vec<MarkdownLinkDestination>>,
     reference_definitions: OnceCell<Vec<MarkdownReferenceDefinition>>,
+    reference_uses: OnceCell<Vec<String>>,
     classified_ranges: OnceCell<Vec<ClassifiedRange>>,
     unresolved_references: OnceCell<Vec<Range<usize>>>,
     block_ids: OnceCell<Vec<BlockId>>,
@@ -81,6 +82,7 @@ impl MarkdownDocument {
             internal_links: OnceCell::new(),
             markdown_links: OnceCell::new(),
             reference_definitions: OnceCell::new(),
+            reference_uses: OnceCell::new(),
             classified_ranges: OnceCell::new(),
             unresolved_references: OnceCell::new(),
             block_ids: OnceCell::new(),
@@ -151,6 +153,12 @@ impl MarkdownDocument {
     pub fn reference_definitions(&self) -> &[MarkdownReferenceDefinition] {
         self.reference_definitions
             .get_or_init(|| parse::extract_reference_definitions(&self.source))
+    }
+
+    /// Labels used by reference links and images, one entry per use.
+    pub fn reference_uses(&self) -> &[String] {
+        self.reference_uses
+            .get_or_init(|| parse::extract_reference_uses(&self.source))
     }
 
     /// Source spans of `[text]` and `[text][]` references with no definition.

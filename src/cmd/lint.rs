@@ -4,6 +4,7 @@ use crate::config::{MatchMode, RuleConfig, RulePredicate, Severity, WikiConfig};
 use crate::error::WikiError;
 use crate::frontmatter::Frontmatter;
 use crate::link_index::LinkIndex;
+use crate::markdown_links::reference_labels_match;
 use crate::page::PageId;
 use crate::wiki::Wiki;
 
@@ -92,6 +93,8 @@ pub fn lint(wiki: &Wiki, filter: SeverityFilter) -> Result<usize, WikiError> {
             );
         }
     }
+
+    result.merge(run_reference_definitions(wiki, filter)?);
 
     // Parameterized rules
     for rule in &config.rules {
@@ -186,6 +189,57 @@ fn run_broken_links(
         );
         eprintln!("  -> {}", broken.reason);
         result.tally(1, severity);
+    }
+    Ok(result)
+}
+
+/// Report reference definitions whose label names one page but whose
+/// destination is another (`conflicting_definitions`), and definitions no
+/// reference uses (`unused_definitions`).
+fn run_reference_definitions(wiki: &Wiki, filter: SeverityFilter) -> Result<LintResult, WikiError> {
+    let conflicting = wiki.config().checks.conflicting_definitions;
+    let unused = wiki.config().checks.unused_definitions;
+    let mut result = LintResult::new();
+    if !should_show(conflicting, filter) && !should_show(unused, filter) {
+        return Ok(result);
+    }
+    for file_path in wiki.scannable_files() {
+        let document = wiki.file(file_path)?;
+        let rel_path = wiki.rel_path(file_path);
+        for definition in document.reference_definitions() {
+            let line = document.source()[definition.byte_range.clone()].trim();
+            if should_show(conflicting, filter)
+                && let Some((named, _)) = wiki.find(&definition.label)
+                && let Some((target, _)) = wiki.resolve_path(
+                    file_path,
+                    definition.destination.split('#').next().unwrap_or_default(),
+                )
+                && named != target
+            {
+                eprintln!(
+                    "{conflicting}[conflicting-definition]: {line} in {}",
+                    rel_path.display()
+                );
+                eprintln!(
+                    "  -> label names {}, but the destination is {}",
+                    wiki.display_name(named).unwrap_or(named.as_str()),
+                    wiki.display_name(target).unwrap_or(target.as_str()),
+                );
+                result.tally(1, conflicting);
+            }
+            if should_show(unused, filter)
+                && !document
+                    .reference_uses()
+                    .iter()
+                    .any(|label| reference_labels_match(label, &definition.label))
+            {
+                eprintln!(
+                    "{unused}[unused-definition]: {line} in {}",
+                    rel_path.display()
+                );
+                result.tally(1, unused);
+            }
+        }
     }
     Ok(result)
 }

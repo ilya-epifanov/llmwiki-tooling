@@ -68,6 +68,8 @@ Page categories:
 
 Broken-link lint uses `[checks].broken_links` for managed pages (default: `error`) and `[checks].unmanaged_broken_links` for unmanaged pages (default: `warn`). Verbatim pages emit no link warnings or errors.
 
+Reference definitions are checked in every non-verbatim file. `[checks].conflicting_definitions` (default: `error`) reports a definition whose label is one page's name or alias but whose destination is a different page. `[checks].unused_definitions` (default: `warn`) reports a definition that no reference link or image uses.
+
 <details>
 <summary>Command reference</summary>
 

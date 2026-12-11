@@ -107,6 +107,15 @@ orphan_pages = "error"
 # Default: "error"
 index_coverage = "error"
 
+# A reference definition whose label is one page's name or alias must not point
+# at a different page, e.g. `[compute job]: compute-job-lease.md`.
+# Default: "error"
+conflicting_definitions = "error"
+
+# Every reference definition must be used by a reference link or image.
+# Default: "warn"
+unused_definitions = "warn"
+
 # Parameterized rules scoped to directories, frontmatter predicates, or both.
 # Each rule has a `check` type and a `severity` ("error", "warn", or "off").
 #

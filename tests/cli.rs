@@ -872,3 +872,32 @@ fn links_fix_keeps_full_form_when_label_points_elsewhere() {
         "Uses [compute job][compute-job].\n\n[compute job]: ../concepts/compute-job-lease.md\n\n[compute-job]: ../concepts/compute-job.md\n"
     );
 }
+
+#[test]
+fn lint_reports_conflicting_and_unused_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    write_shortcut_fixture(dir.path());
+    std::fs::write(
+        dir.path().join("docs/architecture/jobs.md"),
+        "See [compute job], [paper] and [compute job lease].\n\n[compute job]: ../concepts/compute-job-lease.md\n[compute job lease]: ../concepts/compute-job-lease.md#compute-job-lease\n[paper]: https://example.org\n[old]: ../concepts/compute-job.md\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["lint"]);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("error[conflicting-definition]: [compute job]: ../concepts/compute-job-lease.md in docs/architecture/jobs.md"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("warn[unused-definition]: [old]: ../concepts/compute-job.md in docs/architecture/jobs.md"),
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("conflicting-definition").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("unused-definition").count(), 1, "{stderr}");
+}

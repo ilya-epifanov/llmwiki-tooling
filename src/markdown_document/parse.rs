@@ -380,6 +380,24 @@ pub(super) fn extract_markdown_links(source: &str) -> Vec<MarkdownLinkDestinatio
     links
 }
 
+/// Labels used by reference links and images, one entry per use.
+pub(super) fn extract_reference_uses(source: &str) -> Vec<String> {
+    Parser::new_ext(source, parser_options())
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { link_type, id, .. })
+            | Event::Start(Tag::Image { link_type, id, .. })
+                if matches!(
+                    link_type,
+                    LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                ) =>
+            {
+                Some(id.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 pub(super) fn extract_reference_definitions(source: &str) -> Vec<MarkdownReferenceDefinition> {
     let parser = Parser::new_ext(source, parser_options());
     let mut definitions = parser

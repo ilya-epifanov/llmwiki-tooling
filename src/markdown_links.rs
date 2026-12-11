@@ -1,6 +1,8 @@
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+use pulldown_cmark::Parser;
+
 use crate::markdown_document::MarkdownLinkDestination;
 
 type Edits = Vec<(Range<usize>, String)>;
@@ -163,6 +165,25 @@ pub(crate) fn relative_path(from_dir: &Path, target: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Whether two reference labels match under CommonMark label normalization.
+pub(crate) fn reference_labels_match(left: &str, right: &str) -> bool {
+    // ponytail: pairwise parser lookups are enough for document-sized label sets;
+    // retain normalized keys if repositories reach thousands of definitions.
+    let source = format!("[{}]: /target\n", escape_reference_label(left));
+    Parser::new(&source)
+        .reference_definitions()
+        .get(right)
+        .is_some()
+}
+
+/// Escape `\\`, `[` and `]` for use inside a reference label.
+pub(crate) fn escape_reference_label(label: &str) -> String {
+    label
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
 }
 
 #[cfg(test)]

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - explicit repository-configured link formatting with optional Reference-style links
 - bare-mention auto-linking also matches frontmatter `aliases:`, so page files can use names like `named-environment.md`
 - `reference_style = "shortcut"` writes Reference-style links as `[text]` when the text is the target's page name or an alias
+- `conflicting_definitions` lint check (error by default): a reference definition whose label is one page's name or alias but points at another page
+- `unused_definitions` lint check (warning by default): a reference definition no link or image uses
 
 ### Changed
 

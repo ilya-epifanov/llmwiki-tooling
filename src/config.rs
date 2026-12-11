@@ -161,6 +161,8 @@ pub struct ChecksConfig {
     pub unmanaged_broken_links: Severity,
     pub orphan_pages: Severity,
     pub index_coverage: Severity,
+    pub conflicting_definitions: Severity,
+    pub unused_definitions: Severity,
 }
 
 /// Frontmatter predicate that restricts a rule to matching pages.
@@ -340,6 +342,10 @@ struct RawChecksConfig {
     orphan_pages: Option<Severity>,
     #[serde(default)]
     index_coverage: Option<Severity>,
+    #[serde(default)]
+    conflicting_definitions: Option<Severity>,
+    #[serde(default)]
+    unused_definitions: Option<Severity>,
 }
 
 #[derive(Deserialize)]
@@ -447,6 +453,8 @@ impl WikiConfig {
                 unmanaged_broken_links: Severity::Warn,
                 orphan_pages: Severity::Error,
                 index_coverage: Severity::Error,
+                conflicting_definitions: Severity::Error,
+                unused_definitions: Severity::Warn,
             },
             rules: Vec::new(),
         }
@@ -522,6 +530,11 @@ impl WikiConfig {
             unmanaged_broken_links: raw.checks.unmanaged_broken_links.unwrap_or(Severity::Warn),
             orphan_pages: raw.checks.orphan_pages.unwrap_or(Severity::Error),
             index_coverage: raw.checks.index_coverage.unwrap_or(Severity::Error),
+            conflicting_definitions: raw
+                .checks
+                .conflicting_definitions
+                .unwrap_or(Severity::Error),
+            unused_definitions: raw.checks.unused_definitions.unwrap_or(Severity::Warn),
         };
 
         let mut rules = Vec::new();
@@ -865,6 +878,8 @@ severity = "warn"
                 unmanaged_broken_links: Severity::Warn,
                 orphan_pages: Severity::Error,
                 index_coverage: Severity::Error,
+                conflicting_definitions: Severity::Error,
+                unused_definitions: Severity::Warn,
             },
             rules: Vec::new(),
         };

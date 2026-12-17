@@ -20,30 +20,29 @@ pub enum SeverityFilter {
     WarnOnly,
 }
 
-struct LintResult {
-    errors: usize,
-    warnings: usize,
+/// One problem a lint check reports. Its severity is the check's.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Finding {
+    tag: String,
+    message: String,
+    /// Explanation printed on its own line.
+    detail: Option<String>,
 }
 
-impl LintResult {
-    fn new() -> Self {
+impl Finding {
+    fn new(tag: impl Into<String>, message: String) -> Self {
         Self {
-            errors: 0,
-            warnings: 0,
+            tag: tag.into(),
+            message,
+            detail: None,
         }
     }
 
-    fn tally(&mut self, count: usize, severity: Severity) {
-        match severity {
-            Severity::Error => self.errors += count,
-            Severity::Warn => self.warnings += count,
-            Severity::Off => {}
+    fn with_detail(self, detail: String) -> Self {
+        Self {
+            detail: Some(detail),
+            ..self
         }
-    }
-
-    fn merge(&mut self, other: Self) {
-        self.errors += other.errors;
-        self.warnings += other.warnings;
     }
 }
 
@@ -59,34 +58,45 @@ fn should_show(severity: Severity, filter: SeverityFilter) -> bool {
 
 /// Run all lint checks. Returns the number of errors (not warnings).
 pub fn lint(wiki: &Wiki, filter: SeverityFilter) -> Result<usize, WikiError> {
-    let mut result = LintResult::new();
-    let config = wiki.config();
+    Ok(report(&run_checks(wiki, filter)?))
+}
 
-    // Wiki-wide structural checks
-    let needs_broken_links = should_show(config.checks.broken_links, filter)
-        || should_show(config.checks.unmanaged_broken_links, filter);
-    let needs_orphan_pages = should_show(config.checks.orphan_pages, filter);
-    let link_index = (needs_broken_links || needs_orphan_pages)
+/// The findings of every check `filter` shows, in check order, each with the
+/// check's severity.
+fn run_checks(
+    wiki: &Wiki,
+    filter: SeverityFilter,
+) -> Result<Vec<(Severity, Vec<Finding>)>, WikiError> {
+    let checks = &wiki.config().checks;
+    let shown = |severity| should_show(severity, filter);
+    let mut results = Vec::new();
+
+    let needs_link_index = shown(checks.broken_links)
+        || shown(checks.unmanaged_broken_links)
+        || shown(checks.orphan_pages);
+    if let Some(index) = needs_link_index
         .then(|| LinkIndex::build(wiki))
-        .transpose()?;
-
-    if let Some(index) = &link_index {
-        if needs_broken_links {
-            result.merge(run_broken_links(wiki, filter, index)?);
+        .transpose()?
+    {
+        if shown(checks.broken_links) {
+            results.push((checks.broken_links, broken_links(wiki, &index, true)?));
         }
-
-        if needs_orphan_pages {
-            let count = run_orphan_pages(wiki, index);
-            result.tally(count, config.checks.orphan_pages);
+        if shown(checks.unmanaged_broken_links) {
+            results.push((
+                checks.unmanaged_broken_links,
+                broken_links(wiki, &index, false)?,
+            ));
+        }
+        if shown(checks.orphan_pages) {
+            results.push((checks.orphan_pages, orphan_pages(wiki, &index)));
         }
     }
 
-    if should_show(config.checks.index_coverage, filter)
+    if shown(checks.index_coverage)
         && let Some(index_path) = wiki.index_path()
     {
         if index_path.is_file() {
-            let count = run_index_coverage(wiki, &index_path)?;
-            result.tally(count, config.checks.index_coverage);
+            results.push((checks.index_coverage, index_coverage(wiki, &index_path)?));
         } else {
             eprintln!(
                 "warn: index file '{}' not found, skipping index coverage",
@@ -95,54 +105,66 @@ pub fn lint(wiki: &Wiki, filter: SeverityFilter) -> Result<usize, WikiError> {
         }
     }
 
-    result.merge(run_reference_definitions(wiki, filter)?);
-
-    // Parameterized rules
-    for rule in &config.rules {
-        let severity = rule.severity();
-        if !should_show(severity, filter) {
-            continue;
-        }
-        let count = run_rule(wiki, rule)?;
-        result.tally(count, severity);
+    if shown(checks.conflicting_definitions) {
+        results.push((
+            checks.conflicting_definitions,
+            conflicting_definitions(wiki)?,
+        ));
+    }
+    if shown(checks.unused_definitions) {
+        results.push((checks.unused_definitions, unused_definitions(wiki)?));
     }
 
-    if result.errors > 0 || result.warnings > 0 {
-        let mut parts = Vec::new();
-        if result.errors > 0 {
-            parts.push(format!("{} error(s)", result.errors));
+    for rule in &wiki.config().rules {
+        if shown(rule.severity()) {
+            results.push((rule.severity(), run_rule(wiki, rule)?));
         }
-        if result.warnings > 0 {
-            parts.push(format!("{} warning(s)", result.warnings));
+    }
+    Ok(results)
+}
+
+/// Print each finding and a summary. Returns the number of errors.
+fn report(results: &[(Severity, Vec<Finding>)]) -> usize {
+    let mut errors = 0;
+    let mut warnings = 0;
+    for (severity, findings) in results {
+        for finding in findings {
+            eprintln!("{severity}[{}]: {}", finding.tag, finding.message);
+            if let Some(detail) = &finding.detail {
+                eprintln!("  -> {detail}");
+            }
+        }
+        match severity {
+            Severity::Error => errors += findings.len(),
+            Severity::Warn => warnings += findings.len(),
+            Severity::Off => {}
+        }
+    }
+    if errors > 0 || warnings > 0 {
+        let mut parts = Vec::new();
+        if errors > 0 {
+            parts.push(format!("{errors} error(s)"));
+        }
+        if warnings > 0 {
+            parts.push(format!("{warnings} warning(s)"));
         }
         eprintln!("{}", parts.join(", "));
     }
-
-    Ok(result.errors)
+    errors
 }
 
-fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<usize, WikiError> {
+fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<Vec<Finding>, WikiError> {
     match rule {
         RuleConfig::RequiredSections {
             dirs,
             when,
             sections,
-            severity,
             ..
-        } => run_required_sections(wiki, dirs, when.as_ref(), sections, *severity),
+        } => run_required_sections(wiki, dirs, when.as_ref(), sections),
         RuleConfig::RequiredFrontmatter {
-            dirs,
-            when,
-            fields,
-            severity,
-            ..
-        } => run_required_frontmatter(wiki, dirs, when.as_ref(), fields, *severity),
-        RuleConfig::MirrorParity {
-            left,
-            right,
-            severity,
-            ..
-        } => run_mirror_parity(wiki, left, right, *severity),
+            dirs, when, fields, ..
+        } => run_required_frontmatter(wiki, dirs, when.as_ref(), fields),
+        RuleConfig::MirrorParity { left, right, .. } => run_mirror_parity(wiki, left, right),
         RuleConfig::CitationPattern {
             name,
             dirs,
@@ -150,7 +172,7 @@ fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<usize, WikiError> {
             pattern,
             match_in,
             match_mode,
-            severity,
+            ..
         } => run_citation_pattern(
             wiki,
             name,
@@ -159,14 +181,10 @@ fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<usize, WikiError> {
             pattern,
             match_in,
             *match_mode,
-            *severity,
         ),
-        RuleConfig::ReciprocalLink {
-            name,
-            from,
-            to,
-            severity,
-        } => run_reciprocal_link(wiki, name, from, to, *severity),
+        RuleConfig::ReciprocalLink { name, from, to, .. } => {
+            run_reciprocal_link(wiki, name, from, to)
+        }
     }
 }
 
@@ -260,8 +278,7 @@ fn run_reciprocal_link(
     name: &str,
     from: &LinkSide,
     to: &LinkSide,
-    severity: Severity,
-) -> Result<usize, WikiError> {
+) -> Result<Vec<Finding>, WikiError> {
     let mut findings = Vec::new();
     let from_pages = side_pages(wiki, from, &mut findings)?;
     let to_pages = side_pages(wiki, to, &mut findings)?;
@@ -307,106 +324,119 @@ fn run_reciprocal_link(
     }
     findings.sort();
     findings.dedup();
-    for finding in &findings {
-        eprintln!("{severity}[{name}]: {finding}");
-    }
-    Ok(findings.len())
+    Ok(findings
+        .into_iter()
+        .map(|finding| Finding::new(name, finding))
+        .collect())
 }
 
-fn run_broken_links(
+/// Broken links in managed files, or in unmanaged files.
+fn broken_links(
     wiki: &Wiki,
-    filter: SeverityFilter,
     link_index: &LinkIndex,
-) -> Result<LintResult, WikiError> {
-    let mut result = LintResult::new();
+    managed: bool,
+) -> Result<Vec<Finding>, WikiError> {
+    let tag = if managed {
+        "broken-link"
+    } else {
+        "unmanaged-broken-link"
+    };
+    let mut findings = Vec::new();
     for broken in link_index.broken_links() {
-        let severity = if wiki.is_managed_file(&broken.source_path) {
-            wiki.config().checks.broken_links
-        } else {
-            wiki.config().checks.unmanaged_broken_links
-        };
-        if !should_show(severity, filter) {
+        if wiki.is_managed_file(&broken.source_path) != managed {
             continue;
         }
-
-        let rel_path = wiki.rel_path(&broken.source_path);
         let ref_text = wiki.file(&broken.source_path)?.text(&broken.link.span);
-        eprintln!(
-            "{severity}[broken-link]: {} in {}",
-            ref_text.trim(),
-            rel_path.display(),
+        findings.push(
+            Finding::new(
+                tag,
+                format!(
+                    "{} in {}",
+                    ref_text.trim(),
+                    wiki.rel_path(&broken.source_path).display()
+                ),
+            )
+            .with_detail(broken.reason.to_string()),
         );
-        eprintln!("  -> {}", broken.reason);
-        result.tally(1, severity);
     }
-    Ok(result)
+    Ok(findings)
 }
 
-/// Report reference definitions whose label names one page but whose
-/// destination is another (`conflicting_definitions`), and definitions no
-/// reference uses (`unused_definitions`).
-fn run_reference_definitions(wiki: &Wiki, filter: SeverityFilter) -> Result<LintResult, WikiError> {
-    let conflicting = wiki.config().checks.conflicting_definitions;
-    let unused = wiki.config().checks.unused_definitions;
-    let mut result = LintResult::new();
-    if !should_show(conflicting, filter) && !should_show(unused, filter) {
-        return Ok(result);
-    }
+/// Reference definitions whose label names one page but whose destination is
+/// another.
+fn conflicting_definitions(wiki: &Wiki) -> Result<Vec<Finding>, WikiError> {
+    let mut findings = Vec::new();
     for file_path in wiki.scannable_files() {
         let document = wiki.file(file_path)?;
-        let rel_path = wiki.rel_path(file_path);
         for definition in document.reference_definitions() {
-            let line = document.source()[definition.byte_range.clone()].trim();
-            if should_show(conflicting, filter)
-                && let Some((named, _)) = wiki.find(&definition.label)
+            if let Some((named, _)) = wiki.find(&definition.label)
                 && let Some((target, _)) = wiki.resolve_path(
                     file_path,
                     definition.destination.split('#').next().unwrap_or_default(),
                 )
                 && named != target
             {
-                eprintln!(
-                    "{conflicting}[conflicting-definition]: {line} in {}",
-                    rel_path.display()
+                findings.push(
+                    Finding::new(
+                        "conflicting-definition",
+                        format!(
+                            "{} in {}",
+                            document.source()[definition.byte_range.clone()].trim(),
+                            wiki.rel_path(file_path).display()
+                        ),
+                    )
+                    .with_detail(format!(
+                        "label names {}, but the destination is {}",
+                        wiki.display_name(named).unwrap_or(named.as_str()),
+                        wiki.display_name(target).unwrap_or(target.as_str()),
+                    )),
                 );
-                eprintln!(
-                    "  -> label names {}, but the destination is {}",
-                    wiki.display_name(named).unwrap_or(named.as_str()),
-                    wiki.display_name(target).unwrap_or(target.as_str()),
-                );
-                result.tally(1, conflicting);
             }
-            if should_show(unused, filter)
-                && !document
-                    .reference_uses()
-                    .iter()
-                    .any(|label| reference_labels_match(label, &definition.label))
+        }
+    }
+    Ok(findings)
+}
+
+/// Reference definitions no link or image uses.
+fn unused_definitions(wiki: &Wiki) -> Result<Vec<Finding>, WikiError> {
+    let mut findings = Vec::new();
+    for file_path in wiki.scannable_files() {
+        let document = wiki.file(file_path)?;
+        for definition in document.reference_definitions() {
+            if !document
+                .reference_uses()
+                .iter()
+                .any(|label| reference_labels_match(label, &definition.label))
             {
-                eprintln!(
-                    "{unused}[unused-definition]: {line} in {}",
-                    rel_path.display()
-                );
-                result.tally(1, unused);
+                findings.push(Finding::new(
+                    "unused-definition",
+                    format!(
+                        "{} in {}",
+                        document.source()[definition.byte_range.clone()].trim(),
+                        wiki.rel_path(file_path).display()
+                    ),
+                ));
             }
         }
     }
-    Ok(result)
+    Ok(findings)
 }
 
-fn run_orphan_pages(wiki: &Wiki, link_index: &LinkIndex) -> usize {
-    let orphans = link_index.orphans(wiki);
-    for page_id in &orphans {
-        if let Some(rel_path) = wiki.get(page_id) {
-            eprintln!(
-                "error[orphan]: {} has no inbound internal links",
-                rel_path.display(),
-            );
-        }
-    }
-    orphans.len()
+fn orphan_pages(wiki: &Wiki, link_index: &LinkIndex) -> Vec<Finding> {
+    link_index
+        .orphans(wiki)
+        .iter()
+        .filter_map(|page_id| wiki.get(page_id))
+        .map(|rel_path| {
+            Finding::new(
+                "orphan",
+                format!("{} has no inbound internal links", rel_path.display()),
+            )
+        })
+        .collect()
 }
 
-fn run_index_coverage(wiki: &Wiki, index_path: &std::path::Path) -> Result<usize, WikiError> {
+fn index_coverage(wiki: &Wiki, index_path: &Path) -> Result<Vec<Finding>, WikiError> {
     let referenced: std::collections::HashSet<PageId> = wiki
         .file(index_path)?
         .internal_links()
@@ -414,18 +444,17 @@ fn run_index_coverage(wiki: &Wiki, index_path: &std::path::Path) -> Result<usize
         .filter_map(|link| wiki.resolve_internal_link(index_path, link))
         .map(|(page, _)| page.clone())
         .collect();
-
-    let mut count = 0;
-    for (page_id, rel_path) in wiki.pages() {
-        if !referenced.contains(page_id) {
-            eprintln!(
-                "error[not-in-index]: {} is not listed in index",
-                rel_path.display(),
-            );
-            count += 1;
-        }
-    }
-    Ok(count)
+    Ok(wiki
+        .pages()
+        .iter()
+        .filter(|(page_id, _)| !referenced.contains(*page_id))
+        .map(|(_, rel_path)| {
+            Finding::new(
+                "not-in-index",
+                format!("{} is not listed in index", rel_path.display()),
+            )
+        })
+        .collect())
 }
 
 struct ScopedPage<'a> {
@@ -470,9 +499,8 @@ fn run_required_sections(
     dirs: &[String],
     when: Option<&RulePredicate>,
     sections: &[String],
-    severity: Severity,
-) -> Result<usize, WikiError> {
-    let mut count = 0;
+) -> Result<Vec<Finding>, WikiError> {
+    let mut findings = Vec::new();
     for page in scoped_pages(wiki, dirs, when)? {
         let headings = wiki.file(&page.file_path)?.headings();
         for required in sections {
@@ -480,15 +508,14 @@ fn run_required_sections(
                 .iter()
                 .any(|h| h.text.eq_ignore_ascii_case(required))
             {
-                eprintln!(
-                    "{severity}[missing-section]: {} is missing '## {required}'",
-                    page.rel_path.display(),
-                );
-                count += 1;
+                findings.push(Finding::new(
+                    "missing-section",
+                    format!("{} is missing '## {required}'", page.rel_path.display()),
+                ));
             }
         }
     }
-    Ok(count)
+    Ok(findings)
 }
 
 fn run_required_frontmatter(
@@ -496,48 +523,39 @@ fn run_required_frontmatter(
     dirs: &[String],
     when: Option<&RulePredicate>,
     fields: &[String],
-    severity: Severity,
-) -> Result<usize, WikiError> {
-    let mut count = 0;
+) -> Result<Vec<Finding>, WikiError> {
+    let mut findings = Vec::new();
     for page in scoped_pages(wiki, dirs, when)? {
         match wiki.file(&page.file_path)?.frontmatter() {
             Ok(Some(fm)) => {
                 for field in fields {
                     if !fm.has_field(field) {
-                        eprintln!(
-                            "{severity}[missing-frontmatter]: {} is missing '{field}'",
-                            page.rel_path.display(),
-                        );
-                        count += 1;
+                        findings.push(Finding::new(
+                            "missing-frontmatter",
+                            format!("{} is missing '{field}'", page.rel_path.display()),
+                        ));
                     }
                 }
             }
             Ok(None) => {
-                eprintln!(
-                    "{severity}[no-frontmatter]: {} has no frontmatter",
-                    page.rel_path.display(),
-                );
-                count += 1;
+                findings.push(Finding::new(
+                    "no-frontmatter",
+                    format!("{} has no frontmatter", page.rel_path.display()),
+                ));
             }
             Err(e) => {
-                eprintln!(
-                    "{severity}[bad-frontmatter]: {}: {e}",
-                    page.rel_path.display(),
-                );
-                count += 1;
+                findings.push(Finding::new(
+                    "bad-frontmatter",
+                    format!("{}: {e}", page.rel_path.display()),
+                ));
             }
         }
     }
-    Ok(count)
+    Ok(findings)
 }
 
-fn run_mirror_parity(
-    wiki: &Wiki,
-    left: &str,
-    right: &str,
-    severity: Severity,
-) -> Result<usize, WikiError> {
-    let mut count = 0;
+fn run_mirror_parity(wiki: &Wiki, left: &str, right: &str) -> Result<Vec<Finding>, WikiError> {
+    let mut findings = Vec::new();
 
     let left_dir = wiki.root().path().join(left);
     let right_dir = wiki.root().path().join(right);
@@ -547,18 +565,22 @@ fn run_mirror_parity(
 
     for stem in &left_stems {
         if !right_stems.contains(stem) {
-            eprintln!("{severity}[missing-mirror]: {left}/{stem}.md has no {right}/{stem}.md",);
-            count += 1;
+            findings.push(Finding::new(
+                "missing-mirror",
+                format!("{left}/{stem}.md has no {right}/{stem}.md"),
+            ));
         }
     }
     for stem in &right_stems {
         if !left_stems.contains(stem) {
-            eprintln!("{severity}[missing-mirror]: {right}/{stem}.md has no {left}/{stem}.md",);
-            count += 1;
+            findings.push(Finding::new(
+                "missing-mirror",
+                format!("{right}/{stem}.md has no {left}/{stem}.md"),
+            ));
         }
     }
 
-    Ok(count)
+    Ok(findings)
 }
 
 fn collect_md_stems(
@@ -626,7 +648,6 @@ impl MatchDirCache {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_citation_pattern(
     wiki: &Wiki,
     name: &str,
@@ -635,15 +656,13 @@ fn run_citation_pattern(
     pattern: &str,
     match_in: &str,
     match_mode: MatchMode,
-    severity: Severity,
-) -> Result<usize, WikiError> {
+) -> Result<Vec<Finding>, WikiError> {
     let regex = regex_lite::Regex::new(pattern).expect("regex pre-validated at config load");
 
     let match_dir = wiki.root().path().join(match_in);
     let cache = MatchDirCache::load(wiki, &match_dir, match_mode)?;
 
-    let mut count = 0;
-
+    let mut findings = Vec::new();
     for page in scoped_pages(wiki, dirs, when)? {
         let source = wiki.file(&page.file_path)?.source();
 
@@ -653,14 +672,98 @@ fn run_citation_pattern(
             };
 
             if !cache.contains(id) {
-                eprintln!(
-                    "{severity}[{name}]: {} references '{id}' but no matching page in {match_in}",
-                    page.rel_path.display(),
-                );
-                count += 1;
+                findings.push(Finding::new(
+                    name,
+                    format!(
+                        "{} references '{id}' but no matching page in {match_in}",
+                        page.rel_path.display()
+                    ),
+                ));
             }
         }
     }
 
-    Ok(count)
+    Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wiki::WikiRoot;
+
+    /// Findings of the checks a wiki with `files` runs, as `tag: message`.
+    fn findings(files: &[(&str, &str)]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, content) in files {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let root = WikiRoot::from_path(dir.path().to_path_buf()).unwrap();
+        let config = WikiConfig::load(root.path()).unwrap().unwrap();
+        let wiki = Wiki::build(root, config).unwrap();
+        let mut findings = run_checks(&wiki, SeverityFilter::All)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, findings)| findings)
+            .map(|finding| format!("{}: {}", finding.tag, finding.message))
+            .collect::<Vec<_>>();
+        findings.sort();
+        findings
+    }
+
+    const BASE: &str =
+        "index = \"\"\n\n[checks]\norphan_pages = \"off\"\n\n[[directories]]\npath = \"topics\"\n";
+
+    #[test]
+    fn required_sections_reports_missing_headings() {
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"required-sections\"\ndirs = [\"topics\"]\nsections = [\"See also\", \"Summary\"]\n"
+        );
+        assert_eq!(
+            findings(&[
+                ("wiki.toml", &config),
+                ("topics/A.md", "# A\n\n## see also\n"),
+            ]),
+            ["missing-section: topics/A.md is missing '## Summary'"]
+        );
+    }
+
+    #[test]
+    fn mirror_parity_reports_unpaired_files_on_both_sides() {
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"mirror-parity\"\nleft = \"topics\"\nright = \"raw\"\n"
+        );
+        assert_eq!(
+            findings(&[
+                ("wiki.toml", &config),
+                ("topics/A.md", "# A\n"),
+                ("topics/B.md", "# B\n"),
+                ("raw/B.md", "b\n"),
+                ("raw/C.md", "c\n"),
+            ]),
+            [
+                "missing-mirror: raw/C.md has no topics/C.md",
+                "missing-mirror: topics/A.md has no raw/A.md",
+            ]
+        );
+    }
+
+    #[test]
+    fn citation_pattern_reports_ids_missing_from_match_dir() {
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"citation-pattern\"\nname = \"arxiv\"\ndirs = [\"topics\"]\npattern = 'arxiv\\.org/abs/(?P<id>\\d{{4}}\\.\\d{{4,5}})'\nmatch_in = \"papers\"\nmatch_mode = \"content\"\n"
+        );
+        assert_eq!(
+            findings(&[
+                ("wiki.toml", &config),
+                (
+                    "topics/A.md",
+                    "# A\n\narxiv.org/abs/2401.00001 and arxiv.org/abs/2401.00002\n",
+                ),
+                ("papers/P.md", "Source: arxiv.org/abs/2401.00001\n"),
+            ]),
+            ["arxiv: topics/A.md references '2401.00002' but no matching page in papers"]
+        );
+    }
 }

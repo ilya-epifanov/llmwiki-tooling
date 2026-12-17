@@ -25,9 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `linking.exclude` filters individual page names and aliases; an excluded name no longer stops a page's aliases from auto-linking
 - `links check` reports the matched text and its target page
+- lint reports broken links in unmanaged files as `unmanaged-broken-link`, matching the `unmanaged_broken_links` setting
 
 ### Fixed
 
+- lint labels orphan and index-coverage findings with their configured severity; they were always labelled `error`
 - `rename` keeps links that name the page by an alias, which still resolve after the rename
 - `rename` updates every mirror path reference in a file, not only the first
 - `sections rename` changes only the heading part of links that point at a renamed heading; it no longer edits external URLs, broken links or page names that contain the heading text

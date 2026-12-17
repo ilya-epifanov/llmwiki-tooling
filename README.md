@@ -66,7 +66,7 @@ Page categories:
 - **Unmanaged pages** are non-verbatim `.md` files outside declared `[[directories]]`. They are path-addressable with Markdown links and can link to managed pages, but they are not Obsidian name/alias targets and do not have required orphan/index/rule coverage.
 - **Verbatim pages** match `verbatim = ["drafts/", "exports/"]` or ignore patterns. They are skipped entirely by link scans, rewrites, and lint checks.
 
-Broken-link lint uses `[checks].broken_links` for managed pages (default: `error`) and `[checks].unmanaged_broken_links` for unmanaged pages (default: `warn`). Verbatim pages emit no link warnings or errors.
+Broken-link lint uses `[checks].broken_links` for managed pages (default: `error`, reported as `broken-link`) and `[checks].unmanaged_broken_links` for unmanaged pages (default: `warn`, reported as `unmanaged-broken-link`). Verbatim pages emit no link warnings or errors.
 
 Reference definitions are checked in every non-verbatim file. `[checks].conflicting_definitions` (default: `error`) reports a definition whose label is one page's name or alias but whose destination is a different page. `[checks].unused_definitions` (default: `warn`) reports a definition that no reference link or image uses.
 

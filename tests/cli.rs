@@ -536,7 +536,7 @@ path = "topics"
     let output = run(dir.path(), &["lint"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let stderr = text(&output.stderr);
-    assert!(stderr.contains("warn[broken-link]"), "{stderr}");
+    assert!(stderr.contains("warn[unmanaged-broken-link]"), "{stderr}");
     assert!(stderr.contains("loose.md"), "{stderr}");
     assert!(stderr.contains("1 warning(s)"), "{stderr}");
 }
@@ -1187,4 +1187,35 @@ fn sections_rename_updates_links_from_outside_dirs_and_shifted_anchors() {
         std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
         "[a](topics/Target.md#install) [b](topics/Target.md#install-1)\n"
     );
+}
+
+#[test]
+fn lint_labels_orphans_and_index_gaps_with_their_configured_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            ("topics/Lonely.md", "# Lonely\n"),
+            ("index.md", "# Index\n"),
+        ],
+    );
+    std::fs::write(
+        dir.path().join("wiki.toml"),
+        "index = \"index.md\"\n\n[checks]\norphan_pages = \"warn\"\nindex_coverage = \"warn\"\n\n[[directories]]\npath = \"topics\"\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["lint"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("warn[orphan]: topics/Lonely.md"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("warn[not-in-index]: topics/Lonely.md"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("error["), "{stderr}");
+    assert!(stderr.contains("2 warning(s)"), "{stderr}");
 }

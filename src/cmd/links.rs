@@ -96,10 +96,13 @@ pub fn broken(wiki: &Wiki) -> Result<usize, WikiError> {
     let index = LinkIndex::build(wiki)?;
 
     for broken in index.broken_links() {
-        let source = wiki.file(&broken.source_path)?.source();
+        let document = wiki.file(&broken.source_path)?;
         let rel_path = wiki.rel_path(&broken.source_path);
-        let (line, col) = splice::offset_to_line_col(source, broken.link.byte_range.start);
-        let ref_text = &source[broken.link.byte_range.clone()];
+        let (line, col) = splice::offset_to_line_col(
+            document.source(),
+            document.source_offset(&broken.link.span),
+        );
+        let ref_text = document.text(&broken.link.span);
         println!(
             "{}:{}:{}: broken link {}: {}",
             rel_path.display(),

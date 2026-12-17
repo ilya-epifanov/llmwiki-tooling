@@ -170,82 +170,86 @@ fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<usize, WikiError> {
     }
 }
 
-/// Links written in one page's frontmatter field.
-struct FieldLinks {
-    /// Number of links written, resolved or not.
-    written: usize,
-    /// Pages the resolvable links point at.
-    pages: Vec<PageId>,
+/// A page on one side of a `reciprocal-link` rule.
+struct SidePage<'a> {
+    rel_path: &'a Path,
+    /// Pages the resolvable links in the side's field point at; `None` when
+    /// the field cannot hold links.
+    links: Option<Vec<PageId>>,
 }
 
-/// Read the links in `field` of the page at `file_path`. A missing field holds
-/// no links; `Err` explains why the field cannot hold links.
-fn field_links(
-    wiki: &Wiki,
-    file_path: &Path,
-    field: &str,
-) -> Result<Result<FieldLinks, String>, WikiError> {
-    let Ok(frontmatter) = wiki.file(file_path)?.frontmatter() else {
-        return Ok(Err("frontmatter is not valid YAML".to_owned()));
-    };
-    let values = match frontmatter.and_then(|fm| fm.get(field)) {
-        None => Vec::new(),
-        Some(serde_yml::Value::String(text)) => vec![text.as_str()],
-        Some(serde_yml::Value::Sequence(items)) => {
-            let Some(texts) = items.iter().map(serde_yml::Value::as_str).collect() else {
-                return Ok(Err(format!(
-                    "'{field}' must be text or a list of text; quote links, as in \"[[Page]]\""
-                )));
-            };
-            texts
-        }
-        Some(_) => {
-            return Ok(Err(format!("'{field}' must be text or a list of text")));
-        }
-    };
-    let links = values
-        .into_iter()
-        .flat_map(crate::markdown_document::parse_internal_links)
-        .collect::<Vec<_>>();
-    Ok(Ok(FieldLinks {
-        written: links.len(),
-        pages: links
-            .iter()
-            .filter_map(|link| wiki.resolve_internal_link(file_path, link))
-            .map(|(page, _)| page.clone())
-            .collect(),
-    }))
-}
-
-/// A page's path and the links in its side's field.
-type SideLinks<'a> = (&'a Path, Result<FieldLinks, String>);
-
-/// The field's links, or `None` after recording why the field cannot hold
-/// links. Records a finding when the link count differs from `side.count`.
-fn valid_field<'a>(
-    path: &Path,
-    side: &LinkSide,
-    field: &'a Result<FieldLinks, String>,
-    findings: &mut Vec<String>,
-) -> Option<&'a FieldLinks> {
-    let field = match field {
-        Ok(field) => field,
-        Err(problem) => {
-            findings.push(format!("{}: {problem}", path.display()));
-            return None;
-        }
-    };
-    if let Some(count) = side.count
-        && field.written != count
-    {
-        findings.push(format!(
-            "{}: '{}' has {} links (expected {count})",
-            path.display(),
-            side.field,
-            field.written
-        ));
+impl SidePage<'_> {
+    fn links_to(&self, target: &PageId) -> bool {
+        self.links
+            .as_ref()
+            .is_some_and(|links| links.contains(target))
     }
-    Some(field)
+}
+
+/// Why `field` of `frontmatter` cannot hold links, if it cannot. A missing
+/// field holds no links.
+fn field_shape_problem(frontmatter: Option<&Frontmatter>, field: &str) -> Option<String> {
+    match frontmatter.and_then(|fm| fm.get(field)) {
+        None | Some(serde_yml::Value::String(_)) => None,
+        Some(serde_yml::Value::Sequence(items)) => {
+            items.iter().any(|item| item.as_str().is_none()).then(|| {
+                format!("'{field}' must be text or a list of text; quote links, as in \"[[Page]]\"")
+            })
+        }
+        Some(_) => Some(format!("'{field}' must be text or a list of text")),
+    }
+}
+
+/// The pages of one rule side with their field links. Records a finding for
+/// each field that cannot hold links or whose link count differs from
+/// `side.count`.
+fn side_pages<'a>(
+    wiki: &'a Wiki,
+    side: &LinkSide,
+    findings: &mut Vec<String>,
+) -> Result<HashMap<&'a PageId, SidePage<'a>>, WikiError> {
+    let mut pages = HashMap::new();
+    for page in scoped_pages(wiki, &side.dirs, side.when.as_ref())? {
+        let document = wiki.file(&page.file_path)?;
+        let problem = match document.frontmatter() {
+            Ok(frontmatter) => field_shape_problem(frontmatter, &side.field),
+            Err(_) => Some("frontmatter is not valid YAML".to_owned()),
+        };
+        let links = match problem {
+            Some(problem) => {
+                findings.push(format!("{}: {problem}", page.rel_path.display()));
+                None
+            }
+            None => {
+                let links = document.field_links(&side.field).collect::<Vec<_>>();
+                if let Some(count) = side.count
+                    && links.len() != count
+                {
+                    findings.push(format!(
+                        "{}: '{}' has {} links (expected {count})",
+                        page.rel_path.display(),
+                        side.field,
+                        links.len()
+                    ));
+                }
+                Some(
+                    links
+                        .into_iter()
+                        .filter_map(|link| wiki.resolve_internal_link(&page.file_path, link))
+                        .map(|(page, _)| page.clone())
+                        .collect(),
+                )
+            }
+        };
+        pages.insert(
+            page.id,
+            SidePage {
+                rel_path: page.rel_path,
+                links,
+            },
+        );
+    }
+    Ok(pages)
 }
 
 /// Each `from` page's field links `to` pages (exactly `count` if set), and each
@@ -258,37 +262,24 @@ fn run_reciprocal_link(
     to: &LinkSide,
     severity: Severity,
 ) -> Result<usize, WikiError> {
-    let side_links = |side: &LinkSide| -> Result<HashMap<PageId, SideLinks>, WikiError> {
-        let mut links = HashMap::new();
-        for page in scoped_pages(wiki, &side.dirs, side.when.as_ref())? {
-            let id = PageId::from_path(&page.file_path).expect("scoped pages are Markdown files");
-            let field = field_links(wiki, &page.file_path, &side.field)?;
-            links.insert(id, (page.rel_path, field));
-        }
-        Ok(links)
-    };
-    let from_links = side_links(from)?;
-    let to_links = side_links(to)?;
-    let links_back = |links: &HashMap<PageId, SideLinks>, page: &PageId, target: &PageId| matches!(links.get(page), Some((_, Ok(field))) if field.pages.contains(target));
+    let mut findings = Vec::new();
+    let from_pages = side_pages(wiki, from, &mut findings)?;
+    let to_pages = side_pages(wiki, to, &mut findings)?;
     let display = |page: &PageId| wiki.display_name(page).unwrap_or(page.as_str()).to_owned();
 
-    let mut findings = Vec::new();
-    for (page, (path, field)) in &from_links {
-        let Some(field) = valid_field(path, from, field, &mut findings) else {
-            continue;
-        };
-        for target in &field.pages {
-            match to_links.get(target) {
+    for (&page, side_page) in &from_pages {
+        for target in side_page.links.iter().flatten() {
+            match to_pages.get(target) {
                 None => findings.push(format!(
                     "{}: '{}' links {}, which is outside the rule's 'to' pages",
-                    path.display(),
+                    side_page.rel_path.display(),
                     from.field,
                     display(target)
                 )),
-                Some((target_path, _)) if !links_back(&to_links, target, page) => {
+                Some(target_page) if !target_page.links_to(page) => {
                     findings.push(format!(
                         "{}: '{}' does not link {}, whose '{}' links it",
-                        target_path.display(),
+                        target_page.rel_path.display(),
                         to.field,
                         display(page),
                         from.field
@@ -298,15 +289,15 @@ fn run_reciprocal_link(
             }
         }
     }
-    for (page, (path, field)) in &to_links {
-        let Some(field) = valid_field(path, to, field, &mut findings) else {
-            continue;
-        };
-        for source in &field.pages {
-            if from_links.contains_key(source) && !links_back(&from_links, source, page) {
+    for (&page, side_page) in &to_pages {
+        for source in side_page.links.iter().flatten() {
+            if from_pages
+                .get(source)
+                .is_some_and(|source_page| !source_page.links_to(page))
+            {
                 findings.push(format!(
                     "{}: '{}' links {}, whose '{}' does not link back",
-                    path.display(),
+                    side_page.rel_path.display(),
                     to.field,
                     display(source),
                     from.field
@@ -338,9 +329,8 @@ fn run_broken_links(
             continue;
         }
 
-        let source = wiki.file(&broken.source_path)?.source();
         let rel_path = wiki.rel_path(&broken.source_path);
-        let ref_text = &source[broken.link.byte_range.clone()];
+        let ref_text = wiki.file(&broken.source_path)?.text(&broken.link.span);
         eprintln!(
             "{severity}[broken-link]: {} in {}",
             ref_text.trim(),
@@ -439,6 +429,7 @@ fn run_index_coverage(wiki: &Wiki, index_path: &std::path::Path) -> Result<usize
 }
 
 struct ScopedPage<'a> {
+    id: &'a PageId,
     rel_path: &'a Path,
     file_path: PathBuf,
 }
@@ -449,7 +440,7 @@ fn scoped_pages<'a>(
     when: Option<&RulePredicate>,
 ) -> Result<Vec<ScopedPage<'a>>, WikiError> {
     let mut pages = Vec::new();
-    for rel_path in wiki.pages().values() {
+    for (id, rel_path) in wiki.pages() {
         if !dirs.is_empty() && !WikiConfig::matches_dirs(rel_path, dirs) {
             continue;
         }
@@ -460,6 +451,7 @@ fn scoped_pages<'a>(
             continue;
         }
         pages.push(ScopedPage {
+            id,
             rel_path,
             file_path,
         });

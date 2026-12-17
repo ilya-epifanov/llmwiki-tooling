@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::error::WikiError;
-use crate::page::{InternalLinkOccurrence, LinkFragment, PageId, WikilinkOccurrence};
+use crate::page::{InternalLinkOccurrence, LinkFragment, PageId};
 use crate::wiki::Wiki;
 
 /// Why a wikilink could not be resolved.
@@ -34,7 +34,8 @@ pub struct BrokenLink {
 /// Directed link graph across all wiki pages.
 #[derive(Debug)]
 pub struct LinkIndex {
-    outbound: HashMap<PageId, Vec<WikilinkOccurrence>>,
+    /// Pages each page links to, once per link.
+    outbound: HashMap<PageId, Vec<PageId>>,
     inbound_paths: HashMap<PageId, BTreeSet<PathBuf>>,
     broken_links: Vec<BrokenLink>,
 }
@@ -42,7 +43,7 @@ pub struct LinkIndex {
 impl LinkIndex {
     /// Build the link index by scanning all wiki files.
     pub fn build(wiki: &Wiki) -> Result<Self, WikiError> {
-        let mut outbound: HashMap<PageId, Vec<WikilinkOccurrence>> = HashMap::new();
+        let mut outbound: HashMap<PageId, Vec<PageId>> = HashMap::new();
         let mut inbound_paths: HashMap<PageId, BTreeSet<PathBuf>> = HashMap::new();
         let mut broken_links = Vec::new();
 
@@ -73,12 +74,7 @@ impl LinkIndex {
                     .entry(target.clone())
                     .or_default()
                     .insert(source_path.clone());
-                outbound_links.push(WikilinkOccurrence {
-                    page: target,
-                    fragment: link.fragment.clone(),
-                    markup: link.markup.clone(),
-                    byte_range: link.byte_range.clone(),
-                });
+                outbound_links.push(target);
 
                 if let Some(reason) = broken_reason(wiki, target_path, link)? {
                     broken_links.push(BrokenLink {
@@ -97,7 +93,7 @@ impl LinkIndex {
         })
     }
 
-    pub fn outbound(&self, page: &PageId) -> &[WikilinkOccurrence] {
+    pub fn outbound(&self, page: &PageId) -> &[PageId] {
         self.outbound
             .get(page)
             .map(|v| v.as_slice())
@@ -133,10 +129,8 @@ impl LinkIndex {
 
     pub fn all_edges(&self) -> Vec<(&PageId, &PageId)> {
         let mut edges = Vec::new();
-        for (source, wikilinks) in &self.outbound {
-            for wl in wikilinks {
-                edges.push((source, &wl.page));
-            }
+        for (source, targets) in &self.outbound {
+            edges.extend(targets.iter().map(|target| (source, target)));
         }
         edges.sort();
         edges

@@ -5,6 +5,7 @@ use crate::error::{RenameError, WikiError};
 use crate::inventory::MarkdownFileSet;
 use crate::markdown_links;
 use crate::page::PageId;
+use crate::text_span::TextSpan;
 use crate::wiki::Wiki;
 
 /// Run `rename <old> <new>`: rename a page with full reference update.
@@ -126,14 +127,17 @@ fn plan_rename(
         let document = wiki.file(file_path)?;
         let mut file_edits = Vec::new();
 
-        for wl in document.wikilinks() {
-            if wiki.canonical_id(&wl.page) != Some(old_id) {
+        for link in document.internal_links() {
+            let Some(page) = link.page_name() else {
+                continue;
+            };
+            if wiki.canonical_id(page) != Some(old_id) {
                 continue;
             }
-            let old_text = wl.markup.as_str();
+            let old_text = document.text(&link.span);
             let new_text = rename_wikilink_target(old_text, new_name);
             if new_text != old_text {
-                file_edits.push((wl.byte_range.clone(), new_text));
+                file_edits.push((link.span.clone(), new_text));
             }
         }
 
@@ -141,7 +145,7 @@ fn plan_rename(
             let old_ref = format!("{right}/{old_stem}.md");
             let new_ref = format!("{right}/{new_name}.md");
             if let Some(pos) = source.find(&old_ref) {
-                file_edits.push((pos..pos + old_ref.len(), new_ref));
+                file_edits.push((TextSpan::Source(pos..pos + old_ref.len()), new_ref));
             }
         }
 

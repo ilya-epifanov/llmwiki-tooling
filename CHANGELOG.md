@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `conflicting_definitions` lint check (error by default): a reference definition whose label is one page's name or alias but points at another page
 - `unused_definitions` lint check (warning by default): a reference definition no link or image uses
 
-- links in frontmatter string values are first-class: lint checks them, they count as inbound links, and `rename`, `move`, `sections rename` and `links format` rewrite them with YAML escaping (`links format` keeps them inline)
+- links in frontmatter string values are first-class: lint checks them, they count as inbound links, and `rename`, `move`, `sections rename` and `links format` rewrite them in any YAML scalar style (`links format` keeps them inline)
 
 - `reciprocal-link` rule: pages on two sides must link each other through frontmatter fields, optionally with an exact link count
 

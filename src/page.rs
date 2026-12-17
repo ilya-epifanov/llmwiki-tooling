@@ -4,6 +4,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::text_span::TextSpan;
+
 /// Filename stem identifying a wiki page, normalized to lowercase for O(1) lookups.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PageId(String);
@@ -57,8 +59,6 @@ pub enum LinkFragment {
     Block(BlockId),
 }
 
-pub use LinkFragment as WikilinkFragment;
-
 /// Source syntax used by an internal link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -82,24 +82,19 @@ pub struct InternalLinkOccurrence {
     pub target: InternalLinkTarget,
     pub fragment: Option<LinkFragment>,
     pub display_text: String,
-    /// The link as written, decoded from YAML escaping in frontmatter.
-    pub markup: String,
-    pub byte_range: Range<usize>,
-    pub destination_range: Option<Range<usize>>,
+    pub span: TextSpan,
     pub reference_label: Option<String>,
     pub embed: bool,
-    /// Written inside a frontmatter string value rather than the body.
-    pub in_frontmatter: bool,
 }
 
-/// A parsed wikilink occurrence with its source location.
-#[derive(Debug, Clone)]
-pub struct WikilinkOccurrence {
-    pub page: PageId,
-    pub fragment: Option<LinkFragment>,
-    /// The link as written, decoded from YAML escaping in frontmatter.
-    pub markup: String,
-    pub byte_range: Range<usize>,
+impl InternalLinkOccurrence {
+    /// The page an Obsidian link names, if this is one.
+    pub fn page_name(&self) -> Option<&PageId> {
+        match &self.target {
+            InternalLinkTarget::PageName(page) => Some(page),
+            InternalLinkTarget::Path(_) => None,
+        }
+    }
 }
 
 /// A parsed heading from a markdown file.

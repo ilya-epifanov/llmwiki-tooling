@@ -2,12 +2,12 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use super::{ClassifiedRange, MarkdownLinkDestination, MarkdownReferenceDefinition, RangeKind};
-use crate::frontmatter;
+use super::{
+    ClassifiedRange, MarkdownLinkDestination, MarkdownReferenceDefinition, RangeKind, TextRegion,
+};
 use crate::markdown_links;
 use crate::page::{
     BlockId, Heading, InternalLinkOccurrence, InternalLinkTarget, LinkFragment, LinkStyle, PageId,
-    WikilinkOccurrence,
 };
 
 fn parser_options() -> Options {
@@ -179,36 +179,10 @@ pub(super) fn extract_unresolved_references(source: &str) -> Vec<Range<usize>> {
     spans
 }
 
-/// Extract all wikilink occurrences from the source.
-pub(super) fn extract_wikilinks(source: &str) -> Vec<WikilinkOccurrence> {
-    extract_internal_links(source)
-        .into_iter()
-        .filter_map(|link| match link.target {
-            InternalLinkTarget::PageName(page) => Some(WikilinkOccurrence {
-                page,
-                fragment: link.fragment,
-                markup: link.markup,
-                byte_range: link.byte_range,
-            }),
-            InternalLinkTarget::Path(_) => None,
-        })
-        .collect()
-}
-
-/// Extract Obsidian and Markdown internal links into one syntax-neutral view,
-/// from the body and from frontmatter string values.
-pub(super) fn extract_internal_links(source: &str) -> Vec<InternalLinkOccurrence> {
-    with_frontmatter_values(source, extract_body_internal_links, |link, map| {
-        map(&mut link.byte_range);
-        if let Some(range) = &mut link.destination_range {
-            map(range);
-        }
-        link.in_frontmatter = true;
-    })
-}
-
-pub(super) fn extract_body_internal_links(source: &str) -> Vec<InternalLinkOccurrence> {
-    Parser::new_ext(source, parser_options())
+/// Extract Obsidian and Markdown internal links from one text region into a
+/// syntax-neutral view.
+pub(super) fn extract_internal_links(region: &TextRegion<'_>) -> Vec<InternalLinkOccurrence> {
+    Parser::new_ext(region.text, parser_options())
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
             Event::Start(Tag::Link {
@@ -216,14 +190,14 @@ pub(super) fn extract_body_internal_links(source: &str) -> Vec<InternalLinkOccur
                 dest_url,
                 id,
                 ..
-            }) => internal_link(source, range, link_type, &dest_url, &id, false),
+            }) => internal_link(region, range, link_type, &dest_url, &id, false),
             Event::Start(Tag::Image {
                 link_type: LinkType::WikiLink { .. },
                 dest_url,
                 id,
                 ..
             }) => internal_link(
-                source,
+                region,
                 range,
                 LinkType::WikiLink {
                     has_pothole: !id.is_empty(),
@@ -247,7 +221,7 @@ fn full_link_span(range: Range<usize>, link_type: LinkType) -> Range<usize> {
 }
 
 fn internal_link(
-    source: &str,
+    region: &TextRegion<'_>,
     range: Range<usize>,
     link_type: LinkType,
     destination: &str,
@@ -255,7 +229,7 @@ fn internal_link(
     embed: bool,
 ) -> Option<InternalLinkOccurrence> {
     let range = full_link_span(range, link_type);
-    let markup = &source[range.clone()];
+    let markup = &region.text[range.clone()];
     let (style, target, fragment) = match link_type {
         LinkType::WikiLink { .. } => {
             let (page, fragment) = split_fragment(destination);
@@ -279,49 +253,19 @@ fn internal_link(
         _ => return None,
     };
 
-    let destination_range = (style == LinkStyle::Markdown && link_type == LinkType::Inline)
-        .then(|| inline_destination_range(markup, destination))
-        .flatten()
-        .map(|dest| range.start + dest.start..range.start + dest.end);
     Some(InternalLinkOccurrence {
         style,
         target,
         fragment,
         display_text: link_text(markup, style),
-        markup: markup.to_owned(),
-        byte_range: range,
-        destination_range,
+        span: region.span(range),
         reference_label: matches!(
             link_type,
             LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
         )
         .then(|| reference_id.to_owned()),
         embed,
-        in_frontmatter: false,
     })
-}
-
-/// Apply `extract` to the body and to each decoded frontmatter string value,
-/// calling `to_source` to map value-local ranges to source ranges. Values that
-/// do not decode byte by byte from their source text, such as quoted values
-/// folded over several lines, are not scanned.
-fn with_frontmatter_values<T>(
-    source: &str,
-    extract: impl Fn(&str) -> Vec<T>,
-    to_source: impl Fn(&mut T, &dyn Fn(&mut Range<usize>)),
-) -> Vec<T> {
-    let mut items = extract(source);
-    for value in frontmatter::scalar_spans(source) {
-        let Some(offsets) = value.source_offsets(source) else {
-            continue;
-        };
-        let map = |range: &mut Range<usize>| *range = offsets[range.start]..offsets[range.end];
-        items.extend(extract(&value.value).into_iter().map(|mut item| {
-            to_source(&mut item, &map);
-            item
-        }));
-    }
-    items
 }
 
 fn split_fragment(destination: &str) -> (&str, Option<LinkFragment>) {
@@ -375,15 +319,9 @@ fn link_text(markup: &str, style: LinkStyle) -> String {
     markup.to_owned()
 }
 
-/// Extract standard Markdown link destinations from the body and from
-/// frontmatter string values.
-pub(super) fn extract_markdown_links(source: &str) -> Vec<MarkdownLinkDestination> {
-    with_frontmatter_values(source, extract_body_markdown_links, |link, map| {
-        map(&mut link.byte_range);
-    })
-}
-
-fn extract_body_markdown_links(source: &str) -> Vec<MarkdownLinkDestination> {
+/// Extract standard Markdown link destinations from one text region.
+pub(super) fn extract_markdown_links(region: &TextRegion<'_>) -> Vec<MarkdownLinkDestination> {
+    let source = region.text;
     let mut links = Vec::new();
 
     for (event, range) in Parser::new_ext(source, parser_options()).into_offset_iter() {
@@ -403,7 +341,7 @@ fn extract_body_markdown_links(source: &str) -> Vec<MarkdownLinkDestination> {
         if let Some(dest_range) = inline_destination_range(&source[range.clone()], &dest_url) {
             links.push(MarkdownLinkDestination {
                 destination: dest_url.to_string(),
-                byte_range: range.start + dest_range.start..range.start + dest_range.end,
+                span: region.span(range.start + dest_range.start..range.start + dest_range.end),
             });
         }
     }
@@ -417,7 +355,7 @@ fn extract_body_markdown_links(source: &str) -> Vec<MarkdownLinkDestination> {
                 reference_definition_destination_range(source, definition.span.clone()).map(
                     |byte_range| MarkdownLinkDestination {
                         destination: definition.dest.to_string(),
-                        byte_range,
+                        span: region.span(byte_range),
                     },
                 )
             }),
@@ -630,6 +568,7 @@ pub(super) fn extract_block_ids(source: &str) -> Vec<BlockId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_span::TextSpan;
 
     #[test]
     fn classifies_frontmatter_as_non_prose() {
@@ -708,12 +647,19 @@ mod tests {
         assert_eq!(&source[code_ranges[0].byte_range.clone()], "`GRPO`");
     }
 
+    fn body_links(source: &str) -> Vec<InternalLinkOccurrence> {
+        extract_internal_links(&TextRegion::body(source))
+    }
+
     #[test]
     fn extracts_wikilinks_with_fragments() {
         let source = "See [[post-training#^method-comparison]] for details.";
-        let wikilinks = extract_wikilinks(source);
+        let wikilinks = body_links(source);
         assert_eq!(wikilinks.len(), 1);
-        assert_eq!(wikilinks[0].page.as_str(), "post-training");
+        assert_eq!(
+            wikilinks[0].page_name(),
+            Some(&PageId::from("post-training"))
+        );
         assert_eq!(
             wikilinks[0].fragment,
             Some(LinkFragment::Block(BlockId::from("method-comparison")))
@@ -723,15 +669,18 @@ mod tests {
     #[test]
     fn extracts_embed_wikilinks() {
         let source = "![[post-training#^method-comparison]]";
-        let wikilinks = extract_wikilinks(source);
+        let wikilinks = body_links(source);
         assert_eq!(wikilinks.len(), 1);
-        assert_eq!(wikilinks[0].page.as_str(), "post-training");
+        assert_eq!(
+            wikilinks[0].page_name(),
+            Some(&PageId::from("post-training"))
+        );
     }
 
     #[test]
     fn extracts_heading_fragment() {
         let source = "See [[page#Some Heading]] for details.";
-        let wikilinks = extract_wikilinks(source);
+        let wikilinks = body_links(source);
         assert_eq!(wikilinks.len(), 1);
         assert_eq!(
             wikilinks[0].fragment,
@@ -742,7 +691,7 @@ mod tests {
     #[test]
     fn extracts_both_internal_link_styles() {
         let source = "See [[Page#Heading|wiki]], [inline](topics/Page.md#heading), [full][Page#Heading], and [Page].\n\n[Page#Heading]: topics/Page.md#heading\n[Page]: topics/Page.md\n";
-        let links = extract_internal_links(source);
+        let links = body_links(source);
 
         assert_eq!(links.len(), 4);
         assert_eq!(links[0].style, LinkStyle::Obsidian);
@@ -772,7 +721,7 @@ mod tests {
     #[test]
     fn excludes_external_markdown_documents_from_internal_links() {
         let source = "See [remote](https://example.com/readme.md), [file](file:readme.md), [ftp](ftp:readme.md), [encoded](topics/readme%2Emd), and [local](topics/readme.md).";
-        let links = extract_internal_links(source);
+        let links = body_links(source);
 
         assert_eq!(links.len(), 2);
         assert_eq!(
@@ -820,8 +769,8 @@ mod tests {
     #[test]
     fn collapsed_link_range_includes_empty_label() {
         let source = "See [Page][] now.\n\n[Page]: Page.md\n";
-        let links = extract_internal_links(source);
-        assert_eq!(&source[links[0].byte_range.clone()], "[Page][]");
+        let links = body_links(source);
+        assert_eq!(links[0].span, TextSpan::Source(4..12));
         assert_eq!(links[0].display_text, "Page");
     }
 }

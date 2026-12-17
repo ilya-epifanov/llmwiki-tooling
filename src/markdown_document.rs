@@ -3,17 +3,38 @@ use std::ops::Range;
 use once_cell::unsync::OnceCell;
 
 use crate::error::FrontmatterError;
-use crate::frontmatter::{self, Frontmatter};
-use crate::page::{
-    BlockId, Heading, InternalLinkOccurrence, LinkStyle, WikilinkOccurrence, github_heading_anchors,
-};
+use crate::frontmatter::{self, Frontmatter, FrontmatterValue};
+use crate::page::{BlockId, Heading, InternalLinkOccurrence, LinkStyle, github_heading_anchors};
+use crate::splice::{self, EditRangeError, SourceEdits};
+use crate::text_span::{Edits, TextSpan};
 
 mod parse;
 
-/// Internal links written in `text`, such as one frontmatter value, with
-/// ranges relative to `text`.
-pub(crate) fn parse_internal_links(text: &str) -> Vec<InternalLinkOccurrence> {
-    parse::extract_body_internal_links(text)
+/// Text links are parsed from: the body, or one decoded frontmatter value.
+pub(crate) struct TextRegion<'a> {
+    text: &'a str,
+    /// Index of the frontmatter value, or `None` for the body.
+    value: Option<usize>,
+}
+
+impl<'a> TextRegion<'a> {
+    pub(crate) fn body(source: &'a str) -> Self {
+        Self {
+            text: source,
+            value: None,
+        }
+    }
+
+    /// Span of `range` in this region's text.
+    fn span(&self, range: Range<usize>) -> TextSpan {
+        match self.value {
+            None => TextSpan::Source(range),
+            Some(value) => TextSpan::Value {
+                value,
+                within: range,
+            },
+        }
+    }
 }
 
 /// Classification of a byte range within a markdown source.
@@ -52,7 +73,7 @@ pub struct ClassifiedRange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownLinkDestination {
     pub destination: String,
-    pub byte_range: Range<usize>,
+    pub span: TextSpan,
 }
 
 /// A CommonMark link reference definition and its complete source range.
@@ -68,7 +89,7 @@ pub struct MarkdownDocument {
     source: String,
     frontmatter: OnceCell<Option<Frontmatter>>,
     headings: OnceCell<Vec<Heading>>,
-    wikilinks: OnceCell<Vec<WikilinkOccurrence>>,
+    frontmatter_values: OnceCell<Vec<FrontmatterValue>>,
     internal_links: OnceCell<Vec<InternalLinkOccurrence>>,
     markdown_links: OnceCell<Vec<MarkdownLinkDestination>>,
     reference_definitions: OnceCell<Vec<MarkdownReferenceDefinition>>,
@@ -84,7 +105,7 @@ impl MarkdownDocument {
             source,
             frontmatter: OnceCell::new(),
             headings: OnceCell::new(),
-            wikilinks: OnceCell::new(),
+            frontmatter_values: OnceCell::new(),
             internal_links: OnceCell::new(),
             markdown_links: OnceCell::new(),
             reference_definitions: OnceCell::new(),
@@ -141,19 +162,113 @@ impl MarkdownDocument {
             .map(|(_, anchor)| anchor)
     }
 
-    pub fn wikilinks(&self) -> &[WikilinkOccurrence] {
-        self.wikilinks
-            .get_or_init(|| parse::extract_wikilinks(&self.source))
+    /// String values under top-level frontmatter keys; `TextSpan::Value`
+    /// indexes into them.
+    pub(crate) fn frontmatter_values(&self) -> &[FrontmatterValue] {
+        self.frontmatter_values
+            .get_or_init(|| frontmatter::frontmatter_values(&self.source))
     }
 
+    /// Texts links are parsed from: the body, then each frontmatter value.
+    fn text_regions(&self) -> impl Iterator<Item = TextRegion<'_>> {
+        let body = TextRegion::body(&self.source);
+        let values = self
+            .frontmatter_values()
+            .iter()
+            .enumerate()
+            .map(|(index, value)| TextRegion {
+                text: &value.text,
+                value: Some(index),
+            });
+        std::iter::once(body).chain(values)
+    }
+
+    /// Internal links in the body and in frontmatter values.
     pub fn internal_links(&self) -> &[InternalLinkOccurrence] {
-        self.internal_links
-            .get_or_init(|| parse::extract_internal_links(&self.source))
+        self.internal_links.get_or_init(|| {
+            self.text_regions()
+                .flat_map(|region| parse::extract_internal_links(&region))
+                .collect()
+        })
     }
 
+    /// Internal links in the values of frontmatter `field`.
+    pub(crate) fn field_links(&self, field: &str) -> impl Iterator<Item = &InternalLinkOccurrence> {
+        self.internal_links().iter().filter(move |link| {
+            matches!(link.span, TextSpan::Value { value, .. }
+                if self.frontmatter_values()[value].field == field)
+        })
+    }
+
+    /// Markdown link destinations in the body and in frontmatter values.
     pub fn markdown_links(&self) -> &[MarkdownLinkDestination] {
-        self.markdown_links
-            .get_or_init(|| parse::extract_markdown_links(&self.source))
+        self.markdown_links.get_or_init(|| {
+            self.text_regions()
+                .flat_map(|region| parse::extract_markdown_links(&region))
+                .collect()
+        })
+    }
+
+    /// The text `span` covers, decoded when in a frontmatter value.
+    pub(crate) fn text(&self, span: &TextSpan) -> &str {
+        match span {
+            TextSpan::Source(range) => &self.source[range.clone()],
+            TextSpan::Value { value, within } => {
+                &self.frontmatter_values()[*value].text[within.clone()]
+            }
+        }
+    }
+
+    /// The body character right after `span`; `None` in frontmatter values.
+    pub(crate) fn char_after(&self, span: &TextSpan) -> Option<char> {
+        match span {
+            TextSpan::Source(range) => self.source[range.end..].chars().next(),
+            TextSpan::Value { .. } => None,
+        }
+    }
+
+    /// Source offset where `span` starts, or where its value's scalar starts.
+    pub(crate) fn source_offset(&self, span: &TextSpan) -> usize {
+        match span {
+            TextSpan::Source(range) => range.start,
+            TextSpan::Value { value, .. } => self.frontmatter_values()[*value].scalar.start,
+        }
+    }
+
+    /// Byte edits of the source that make `edits`. Edits to a frontmatter
+    /// value are applied to its decoded text, and the value's whole scalar is
+    /// written back once.
+    pub(crate) fn resolve_edits(&self, edits: Edits) -> Result<SourceEdits, EditRangeError> {
+        let mut source_edits = Vec::new();
+        let mut value_edits: Vec<(usize, SourceEdits)> = Vec::new();
+        for (span, text) in edits {
+            match span {
+                TextSpan::Source(range) => source_edits.push((range, text)),
+                TextSpan::Value { value, within } => {
+                    match value_edits
+                        .iter_mut()
+                        .find(|(existing, _)| *existing == value)
+                    {
+                        Some((_, edits)) => edits.push((within, text)),
+                        None => value_edits.push((value, vec![(within, text)])),
+                    }
+                }
+            }
+        }
+        for (index, edits) in value_edits {
+            let value = &self.frontmatter_values()[index];
+            splice::validate(&value.text, &edits)?;
+            let text = splice::apply(&value.text, &edits);
+            source_edits.push((value.scalar.clone(), value.encode(&text)));
+        }
+        Ok(source_edits)
+    }
+
+    /// The source after `edits`.
+    pub(crate) fn apply_edits(&self, edits: Edits) -> Result<String, EditRangeError> {
+        let edits = self.resolve_edits(edits)?;
+        splice::validate(&self.source, &edits)?;
+        Ok(splice::apply(&self.source, &edits))
     }
 
     pub fn reference_definitions(&self) -> &[MarkdownReferenceDefinition] {

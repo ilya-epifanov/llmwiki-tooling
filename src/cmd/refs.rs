@@ -30,7 +30,7 @@ pub fn refs_from(wiki: &Wiki, page_name: &str) -> Result<(), WikiError> {
 
     let outbound = index.outbound(lookup_id);
 
-    let mut targets: Vec<&str> = outbound.iter().map(|wl| wl.page.as_str()).collect();
+    let mut targets: Vec<&str> = outbound.iter().map(PageId::as_str).collect();
     targets.sort();
     targets.dedup();
 

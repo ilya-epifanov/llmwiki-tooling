@@ -1,12 +1,10 @@
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::error::WikiError;
-use crate::frontmatter::{self, ScalarQuote};
 use crate::splice;
+use crate::splice::SourceEdits;
+use crate::text_span::Edits;
 use crate::wiki::Wiki;
-
-pub(crate) type Edits = Vec<(Range<usize>, String)>;
 
 pub(crate) struct EditPlan {
     moves: Vec<(PathBuf, PathBuf)>,
@@ -40,7 +38,7 @@ pub(crate) enum DryRunOutput<'a> {
 struct PlannedFileEdit {
     path: PathBuf,
     source: String,
-    edits: Edits,
+    edits: SourceEdits,
 }
 
 impl EditPlan {
@@ -61,7 +59,7 @@ impl EditPlan {
         &mut self,
         path: PathBuf,
         source: &str,
-        edits: Edits,
+        edits: SourceEdits,
     ) -> Result<(), WikiError> {
         if edits.is_empty() {
             return Ok(());
@@ -91,8 +89,11 @@ impl EditPlan {
         F: FnMut(&Path, &str) -> Result<Edits, WikiError>,
     {
         for file_path in wiki.scannable_files() {
-            let source = wiki.file(file_path)?.source();
-            let edits = escape_frontmatter_edits(source, edits_for_file(file_path, source)?);
+            let document = wiki.file(file_path)?;
+            let source = document.source();
+            let edits = document
+                .resolve_edits(edits_for_file(file_path, source)?)
+                .map_err(|error| WikiError::from_edit_range(file_path, error))?;
             self.add_edits(file_path.clone(), source, edits)?;
         }
         Ok(())
@@ -207,59 +208,8 @@ fn path_after_moves<'a>(moves: &'a [(PathBuf, PathBuf)], path: &'a Path) -> &'a 
         .unwrap_or(path)
 }
 
-fn validate_edits(
-    path: &Path,
-    source: &str,
-    edits: &[(Range<usize>, String)],
-) -> Result<(), WikiError> {
-    let mut ranges: Vec<_> = edits.iter().map(|(range, _)| range.clone()).collect();
-    ranges.sort_by_key(|range| range.start);
-
-    for range in &ranges {
-        if range.start > range.end
-            || range.end > source.len()
-            || !source.is_char_boundary(range.start)
-            || !source.is_char_boundary(range.end)
-        {
-            return Err(WikiError::InvalidEditRange {
-                path: path.to_path_buf(),
-                range: range.clone(),
-                source_len: source.len(),
-            });
-        }
-    }
-
-    for pair in ranges.windows(2) {
-        if pair[0].end > pair[1].start {
-            return Err(WikiError::OverlappingEdits {
-                path: path.to_path_buf(),
-                first: pair[0].clone(),
-                second: pair[1].clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Scannable edits write Markdown text. An edit inside a quoted frontmatter
-/// value, such as a rewritten link, is escaped for that value's quoting.
-fn escape_frontmatter_edits(source: &str, edits: Edits) -> Edits {
-    let values = frontmatter::scalar_spans(source);
-    if values.is_empty() {
-        return edits;
-    }
-    edits
-        .into_iter()
-        .map(|(range, text)| {
-            let quote = values
-                .iter()
-                .find(|value| {
-                    value.byte_range.start <= range.start && range.end <= value.byte_range.end
-                })
-                .map_or(ScalarQuote::None, |value| value.quote);
-            (range, quote.escape(&text))
-        })
-        .collect()
+fn validate_edits(path: &Path, source: &str, edits: &SourceEdits) -> Result<(), WikiError> {
+    splice::validate(source, edits).map_err(|error| WikiError::from_edit_range(path, error))
 }
 
 #[cfg(test)]

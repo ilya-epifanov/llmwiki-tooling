@@ -1067,3 +1067,33 @@ to = { dirs = ["docs/requirements"], field = "area" }
         ]
     );
 }
+
+#[test]
+fn rename_rewrites_links_in_multiline_frontmatter_values() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("docs")).unwrap();
+    std::fs::write(
+        dir.path().join("wiki.toml"),
+        "index = \"\"\n\n[checks]\norphan_pages = \"off\"\n\n[[directories]]\npath = \"docs\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("docs/JOB-2.md"), "# JOB-2\n").unwrap();
+    let page = dir.path().join("docs/DEP-1.md");
+    std::fs::write(
+        &page,
+        "---\nfolded: \"see [[JOB-2]]\n  and \\u00e9 [[JOB-2]]\"\nblock: |\n  first [[JOB-2]]\n  second\nplain: one\n  [[JOB-2]]\nnext: kept\n---\n# DEP-1\n",
+    )
+    .unwrap();
+
+    let check = run(dir.path(), &["lint"]);
+    assert!(check.status.success(), "{}", text(&check.stderr));
+
+    let output = run(dir.path(), &["rename", "JOB-2", "JOB-9", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(&page).unwrap(),
+        "---\nfolded: \"see [[JOB-9]] and é [[JOB-9]]\"\nblock: \"first [[JOB-9]]\\nsecond\\n\"\nplain: \"one [[JOB-9]]\"\nnext: kept\n---\n# DEP-1\n"
+    );
+    let lint = run(dir.path(), &["lint"]);
+    assert!(lint.status.success(), "{}", text(&lint.stderr));
+}

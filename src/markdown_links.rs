@@ -1,11 +1,9 @@
-use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use pulldown_cmark::Parser;
 
 use crate::markdown_document::MarkdownLinkDestination;
-
-type Edits = Vec<(Range<usize>, String)>;
+use crate::text_span::Edits;
 
 pub(crate) fn rebase_relative_links(
     links: &[MarkdownLinkDestination],
@@ -58,7 +56,7 @@ where
             continue;
         };
         if new_dest != link.destination {
-            edits.push((link.byte_range.clone(), new_dest));
+            edits.push((link.span.clone(), new_dest));
         }
     }
     edits
@@ -190,7 +188,6 @@ pub(crate) fn escape_reference_label(label: &str) -> String {
 mod tests {
     use super::*;
     use crate::markdown_document::MarkdownDocument;
-    use crate::splice;
 
     fn document(source: &str) -> MarkdownDocument {
         MarkdownDocument::new(source.to_owned())
@@ -208,7 +205,7 @@ mod tests {
         );
 
         assert_eq!(
-            splice::apply(source, &edits),
+            document.apply_edits(edits).expect("valid edits"),
             "See [topic](topics/new.md \"topics/old.md\").\n"
         );
     }
@@ -225,7 +222,7 @@ mod tests {
         );
 
         assert_eq!(
-            splice::apply(source, &edits),
+            document.apply_edits(edits).expect("valid edits"),
             "See [topic][topic].\n\n[topic]: topics/new.md \"title\"\n"
         );
     }
@@ -242,7 +239,7 @@ mod tests {
         );
 
         assert_eq!(
-            splice::apply(source, &edits),
+            document.apply_edits(edits).expect("valid edits"),
             "See [topic].\n\n[topic]:\n  topics/New%20Name.md \"title\"\n"
         );
     }
@@ -259,7 +256,7 @@ mod tests {
         );
 
         assert_eq!(
-            splice::apply(source, &edits),
+            document.apply_edits(edits).expect("valid edits"),
             "See [topic](topics/New(Name).md).\n"
         );
     }
@@ -276,7 +273,7 @@ mod tests {
         );
 
         assert_eq!(
-            splice::apply(source, &edits),
+            document.apply_edits(edits).expect("valid edits"),
             "[foo\\]:bar]: topics/New%20Name.md\n"
         );
     }

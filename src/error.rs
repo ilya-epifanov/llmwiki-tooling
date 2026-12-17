@@ -160,3 +160,23 @@ pub enum RenameError {
     #[error("target page already exists: '{path}'")]
     TargetExists { path: PathBuf },
 }
+
+impl WikiError {
+    /// Attribute an edit range error to the file being edited.
+    pub fn from_edit_range(path: &std::path::Path, error: crate::splice::EditRangeError) -> Self {
+        use crate::splice::EditRangeError;
+        let path = path.to_path_buf();
+        match error {
+            EditRangeError::Invalid { range, text_len } => Self::InvalidEditRange {
+                path,
+                range,
+                source_len: text_len,
+            },
+            EditRangeError::Overlapping { first, second } => Self::OverlappingEdits {
+                path,
+                first,
+                second,
+            },
+        }
+    }
+}

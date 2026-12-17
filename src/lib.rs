@@ -11,6 +11,7 @@ mod markdown_links;
 mod mention;
 mod page;
 mod splice;
+mod text_span;
 mod wiki;
 
 use std::path::PathBuf;

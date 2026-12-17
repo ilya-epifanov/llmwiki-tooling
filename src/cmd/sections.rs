@@ -1,7 +1,8 @@
 use crate::config::WikiConfig;
 use crate::edit_plan::{DryRunOutput, EditPlan, EditPlanMode};
 use crate::error::WikiError;
-use crate::page::github_heading_anchor;
+use crate::page::{LinkFragment, github_heading_anchor};
+use crate::text_span::TextSpan;
 use crate::wiki::Wiki;
 
 /// Run `sections rename`: rename a heading across the wiki, including fragment references.
@@ -37,20 +38,21 @@ pub fn rename(
                 if let Some(text_offset) = heading_src.find(&h.text) {
                     let abs_start = h.byte_range.start + text_offset;
                     let abs_end = abs_start + h.text.len();
-                    file_edits.push((abs_start..abs_end, new_name.to_owned()));
+                    file_edits.push((TextSpan::Source(abs_start..abs_end), new_name.to_owned()));
                 }
             }
         }
 
         // Find wikilink heading fragment references: [[page#Old Name]] -> [[page#New Name]]
-        for wl in document.wikilinks() {
-            if let Some(crate::page::WikilinkFragment::Heading(ref heading)) = wl.fragment
-                && heading.as_str().eq_ignore_ascii_case(old_name)
+        for link in document.internal_links() {
+            if link.page_name().is_some()
+                && let Some(LinkFragment::Heading(heading)) = &link.fragment
+                && heading.eq_ignore_ascii_case(old_name)
             {
-                let wl_src = wl.markup.as_str();
-                let new_wl = wl_src.replace(heading.as_str(), new_name);
-                if new_wl != wl_src {
-                    file_edits.push((wl.byte_range.clone(), new_wl));
+                let old_text = document.text(&link.span);
+                let new_text = old_text.replace(heading.as_str(), new_name);
+                if new_text != old_text {
+                    file_edits.push((link.span.clone(), new_text));
                 }
             }
         }
@@ -74,8 +76,8 @@ pub fn rename(
                     .map(|suffix| format!("{new_anchor}{suffix}"))
             };
             if let Some(replacement) = replacement {
-                let fragment_start = link.byte_range.end - fragment.len();
-                file_edits.push((fragment_start..link.byte_range.end, replacement));
+                let end = link.span.len();
+                file_edits.push((link.span.sub(end - fragment.len()..end), replacement));
             }
         }
 

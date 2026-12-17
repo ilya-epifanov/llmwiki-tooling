@@ -15,6 +15,48 @@ pub fn apply(source: &str, edits: &[(Range<usize>, String)]) -> String {
     result
 }
 
+/// Byte-range replacements to apply to one text.
+pub type SourceEdits = Vec<(Range<usize>, String)>;
+
+/// Why a set of edits cannot be applied to a text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditRangeError {
+    /// A range outside the text or not on character boundaries.
+    Invalid {
+        range: Range<usize>,
+        text_len: usize,
+    },
+    Overlapping {
+        first: Range<usize>,
+        second: Range<usize>,
+    },
+}
+
+/// Check that edits address `text` within bounds, on character boundaries,
+/// and without overlapping.
+pub fn validate(text: &str, edits: &[(Range<usize>, String)]) -> Result<(), EditRangeError> {
+    let mut ranges: Vec<_> = edits.iter().map(|(range, _)| range.clone()).collect();
+    ranges.sort_by_key(|range| range.start);
+    if let Some(range) = ranges.iter().find(|range| {
+        range.start > range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+    }) {
+        return Err(EditRangeError::Invalid {
+            range: range.clone(),
+            text_len: text.len(),
+        });
+    }
+    if let Some(pair) = ranges.windows(2).find(|pair| pair[0].end > pair[1].start) {
+        return Err(EditRangeError::Overlapping {
+            first: pair[0].clone(),
+            second: pair[1].clone(),
+        });
+    }
+    Ok(())
+}
+
 /// Compute a unified-diff-style display of planned edits.
 ///
 /// Each edit is shown with its surrounding context (the line containing the edit).

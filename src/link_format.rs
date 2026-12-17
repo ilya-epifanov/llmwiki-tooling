@@ -4,31 +4,47 @@ use std::path::{Path, PathBuf};
 
 use crate::config::ReferenceStyle;
 use crate::error::WikiError;
-use crate::markdown_document::MarkdownReferenceDefinition;
+use crate::markdown_document::{MarkdownDocument, MarkdownReferenceDefinition};
 use crate::markdown_links::{self, escape_reference_label, reference_labels_match};
 use crate::mention::BareMention;
 use crate::page::{InternalLinkOccurrence, LinkFragment, LinkStyle, PageId};
-use crate::splice;
+use crate::splice::EditRangeError;
+use crate::text_span::{Edits, TextSpan};
 use crate::wiki::Wiki;
 
 pub(crate) struct FormatOutcome {
-    pub edits: Vec<(Range<usize>, String)>,
+    pub edits: Edits,
     pub skipped: usize,
 }
 
-/// A link to render: the source range it replaces, its link text, and its target.
+/// The text a rendered link replaces.
+struct LinkSite {
+    span: TextSpan,
+    /// Character right after the span in the body, where it can change how a
+    /// shortcut reference parses.
+    next_char: Option<char>,
+}
+
+impl LinkSite {
+    fn new(document: &MarkdownDocument, span: TextSpan) -> Self {
+        Self {
+            next_char: document.char_after(&span),
+            span,
+        }
+    }
+
+    /// Inside a frontmatter value, where Reference-style links cannot resolve.
+    fn in_frontmatter(&self) -> bool {
+        matches!(self.span, TextSpan::Value { .. })
+    }
+}
+
+/// A link to render: what it replaces, its link text, and its target.
 struct ResolvedLink {
-    byte_range: Range<usize>,
+    site: LinkSite,
     display_text: String,
     /// Spelling of the target's stem or alias that `display_text` names, if any.
     name: Option<String>,
-    /// Source character right after `byte_range`.
-    next_char: Option<char>,
-    /// Inside a frontmatter value, where Reference-style links cannot resolve.
-    in_frontmatter: bool,
-    /// The source text `byte_range` holds, decoded from YAML escaping in
-    /// frontmatter.
-    markup: String,
     page: PageId,
     target_path: PathBuf,
     display_name: String,
@@ -38,8 +54,7 @@ struct ResolvedLink {
 impl ResolvedLink {
     fn new(
         wiki: &Wiki,
-        source: &str,
-        byte_range: Range<usize>,
+        site: LinkSite,
         display_text: String,
         page: &PageId,
         target_path: &Path,
@@ -50,10 +65,7 @@ impl ResolvedLink {
                 .is_none()
                 .then(|| wiki.link_name(page, &display_text).map(str::to_owned))
                 .flatten(),
-            next_char: source[byte_range.end..].chars().next(),
-            in_frontmatter: false,
-            markup: source[byte_range.clone()].to_owned(),
-            byte_range,
+            site,
             display_text,
             page: page.clone(),
             target_path: target_path.to_path_buf(),
@@ -97,19 +109,14 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
             continue;
         };
         converted_reference_labels.extend(link.reference_label.clone());
-        resolved.push(ResolvedLink {
-            in_frontmatter: link.in_frontmatter,
-            markup: link.markup.clone(),
-            ..ResolvedLink::new(
-                wiki,
-                source,
-                link.byte_range.clone(),
-                link.display_text.clone(),
-                page,
-                target_path,
-                fragment,
-            )
-        });
+        resolved.push(ResolvedLink::new(
+            wiki,
+            LinkSite::new(document, link.span.clone()),
+            link.display_text.clone(),
+            page,
+            target_path,
+            fragment,
+        ));
     }
 
     let target_counts = count_targets(resolved.iter().map(|link| &link.page));
@@ -152,18 +159,27 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
             &mut definitions,
             &mut reserved_labels,
         );
-        if link.markup != replacement {
-            edits.push((link.byte_range.clone(), replacement));
+        if document.text(&link.site.span) != replacement {
+            edits.push((link.site.span.clone(), replacement));
         }
     }
 
     for definition in removable_definitions {
-        edits.push((definition_line_range(source, definition), String::new()));
+        edits.push((
+            TextSpan::Source(definition_line_range(source, definition)),
+            String::new(),
+        ));
     }
 
-    append_definitions(source, &mut edits, &definitions);
+    append_definitions(document, &mut edits, &definitions)
+        .map_err(|error| WikiError::from_edit_range(file_path, error))?;
 
-    if splice::apply(source, &edits) == source {
+    // Removing definitions and appending them again can restore the source.
+    if document
+        .apply_edits(edits.clone())
+        .map_err(|error| WikiError::from_edit_range(file_path, error))?
+        == source
+    {
         edits.clear();
     }
     Ok(FormatOutcome { edits, skipped })
@@ -173,7 +189,7 @@ pub(crate) fn format_mentions(
     wiki: &Wiki,
     file_path: &Path,
     mentions: &[BareMention],
-) -> Result<Vec<(Range<usize>, String)>, WikiError> {
+) -> Result<Edits, WikiError> {
     let document = wiki.file(file_path)?;
     let source = document.source();
     let links = mentions
@@ -181,8 +197,10 @@ pub(crate) fn format_mentions(
         .map(|mention| {
             ResolvedLink::new(
                 wiki,
-                source,
-                mention.link_range(source, document.unresolved_references()),
+                LinkSite::new(
+                    document,
+                    TextSpan::Source(mention.link_range(source, document.unresolved_references())),
+                ),
                 // The matched prose stays as the link text; it may differ from
                 // the page name in case or be an alias.
                 mention.text(source).to_owned(),
@@ -212,10 +230,11 @@ pub(crate) fn format_mentions(
                 &mut definitions,
                 &mut reserved_labels,
             );
-            (link.byte_range.clone(), replacement)
+            (link.site.span.clone(), replacement)
         })
         .collect::<Vec<_>>();
-    append_definitions(source, &mut edits, &definitions);
+    append_definitions(document, &mut edits, &definitions)
+        .map_err(|error| WikiError::from_edit_range(file_path, error))?;
     Ok(edits)
 }
 
@@ -266,7 +285,7 @@ fn render_link(
         LinkStyle::Obsidian => obsidian_link(link),
         LinkStyle::Markdown => match wiki.config().linking.reference_links {
             Some(references)
-                if !link.in_frontmatter
+                if !link.site.in_frontmatter()
                     && target_counts[&link.page] >= references.threshold.get() =>
             {
                 reference_link(
@@ -284,10 +303,10 @@ fn render_link(
 }
 
 fn append_definitions(
-    source: &str,
-    edits: &mut Vec<(Range<usize>, String)>,
+    document: &MarkdownDocument,
+    edits: &mut Edits,
     definitions: &[GeneratedDefinition],
-) {
+) -> Result<(), EditRangeError> {
     let footer = definitions
         .iter()
         .filter(|definition| !definition.existing)
@@ -300,9 +319,9 @@ fn append_definitions(
         })
         .collect::<String>();
     if footer.is_empty() {
-        return;
+        return Ok(());
     }
-    let without_definitions = splice::apply(source, edits);
+    let without_definitions = document.apply_edits(edits.clone())?;
     let separator = if without_definitions.ends_with("\n\n") {
         ""
     } else if without_definitions.ends_with('\n') {
@@ -310,7 +329,9 @@ fn append_definitions(
     } else {
         "\n\n"
     };
-    edits.push((source.len()..source.len(), format!("{separator}{footer}")));
+    let end = document.source().len();
+    edits.push((TextSpan::Source(end..end), format!("{separator}{footer}")));
+    Ok(())
 }
 
 fn canonical_fragment(
@@ -407,7 +428,7 @@ fn reference_link(
                 label
             })
     });
-    reference_text(&link.display_text, &label, link.next_char)
+    reference_text(&link.display_text, &label, link.site.next_char)
 }
 
 /// Label `name` for links to `key`: reuse its definition, or add one if the

@@ -207,7 +207,7 @@ pub(super) fn extract_internal_links(source: &str) -> Vec<InternalLinkOccurrence
     })
 }
 
-fn extract_body_internal_links(source: &str) -> Vec<InternalLinkOccurrence> {
+pub(super) fn extract_body_internal_links(source: &str) -> Vec<InternalLinkOccurrence> {
     Parser::new_ext(source, parser_options())
         .into_offset_iter()
         .filter_map(|(event, range)| match event {

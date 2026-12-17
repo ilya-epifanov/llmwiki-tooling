@@ -230,6 +230,25 @@ pub enum RuleConfig {
         match_mode: MatchMode,
         severity: Severity,
     },
+    /// Pages on the `from` side and the `to` pages they link in a frontmatter
+    /// field must link each other.
+    ReciprocalLink {
+        name: String,
+        from: LinkSide,
+        to: LinkSide,
+        severity: Severity,
+    },
+}
+
+/// One side of a `reciprocal-link` rule: its pages and the frontmatter field
+/// holding their links to the other side.
+#[derive(Debug, Clone)]
+pub struct LinkSide {
+    pub dirs: Vec<String>,
+    pub when: Option<RulePredicate>,
+    pub field: String,
+    /// Exact number of links each page's field must hold, if set.
+    pub count: Option<usize>,
 }
 
 impl RuleConfig {
@@ -238,7 +257,8 @@ impl RuleConfig {
             Self::RequiredSections { severity, .. }
             | Self::RequiredFrontmatter { severity, .. }
             | Self::MirrorParity { severity, .. }
-            | Self::CitationPattern { severity, .. } => *severity,
+            | Self::CitationPattern { severity, .. }
+            | Self::ReciprocalLink { severity, .. } => *severity,
         }
     }
 }
@@ -395,6 +415,37 @@ enum RawRuleConfig {
         #[serde(default)]
         severity: Option<Severity>,
     },
+    #[serde(rename = "reciprocal-link")]
+    ReciprocalLink {
+        name: String,
+        from: RawLinkSide,
+        to: RawLinkSide,
+        #[serde(default)]
+        severity: Option<Severity>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLinkSide {
+    #[serde(default)]
+    dirs: Vec<String>,
+    #[serde(default)]
+    when: Option<String>,
+    field: String,
+    #[serde(default)]
+    count: Option<usize>,
+}
+
+impl RawLinkSide {
+    fn convert(self) -> Result<LinkSide, ConfigError> {
+        Ok(LinkSide {
+            dirs: self.dirs.into_iter().map(|d| normalize_path(&d)).collect(),
+            when: parse_when(self.when)?,
+            field: self.field,
+            count: self.count,
+        })
+    }
 }
 
 /// Built-in citation pattern presets.
@@ -685,6 +736,17 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
                 severity: severity.unwrap_or(Severity::Warn),
             })
         }
+        RawRuleConfig::ReciprocalLink {
+            name,
+            from,
+            to,
+            severity,
+        } => Ok(RuleConfig::ReciprocalLink {
+            name,
+            from: from.convert()?,
+            to: to.convert()?,
+            severity: severity.unwrap_or(Severity::Error),
+        }),
     }
 }
 

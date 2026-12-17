@@ -997,3 +997,73 @@ fn links_format_keeps_frontmatter_links_inline() {
         "---\nrefines: \"[JOB-2](../requirements/JOB-2.md)\"\nalso: '[JOB-3](../requirements/JOB-3.md)'\n# old: \"[[Gone]]\"\n---\n# DEP-1\n"
     );
 }
+
+#[test]
+fn lint_reciprocal_link_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    for sub in ["deployment", "requirements", "other"] {
+        std::fs::create_dir_all(dir.path().join("docs").join(sub)).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("wiki.toml"),
+        r#"index = ""
+
+[checks]
+orphan_pages = "off"
+
+[[directories]]
+path = "docs"
+
+[[rules]]
+check = "reciprocal-link"
+name = "refinement"
+from = { dirs = ["docs/deployment"], field = "refines", count = 1 }
+to = { dirs = ["docs/requirements"], field = "area" }
+"#,
+    )
+    .unwrap();
+    let pages = [
+        ("deployment/DEP-1.md", "---\nrefines: \"[[JOB-2]]\"\n---\n"),
+        ("deployment/DEP-2.md", "---\nrefines: \"[[JOB-2]]\"\n---\n"),
+        ("deployment/DEP-3.md", "# DEP-3\n"),
+        ("deployment/DEP-4.md", "---\nrefines: [[JOB-3]]\n---\n"),
+        (
+            "deployment/DEP-5.md",
+            "---\nrefines: \"[[Elsewhere]]\"\n---\n",
+        ),
+        (
+            "deployment/DEP-6.md",
+            "---\nrefines: [\"[[JOB-3]]\", \"[[JOB-2]]\"]\n---\n",
+        ),
+        ("deployment/DEP-9.md", "---\nrefines: \"[[JOB-3]]\"\n---\n"),
+        (
+            "requirements/JOB-2.md",
+            "---\narea: [\"[[DEP-1]]\", \"[[DEP-9]]\", \"[[Elsewhere]]\", \"[[DEP-6]]\"]\n---\n",
+        ),
+        ("requirements/JOB-3.md", "---\narea: \"[[DEP-6]]\"\n---\n"),
+        ("other/Elsewhere.md", "# Elsewhere\n"),
+    ];
+    for (path, content) in pages {
+        std::fs::write(dir.path().join("docs").join(path), content).unwrap();
+    }
+
+    let output = run(dir.path(), &["lint"]);
+    assert_eq!(output.status.code(), Some(2));
+    let findings = text(&output.stderr)
+        .lines()
+        .filter(|line| line.starts_with("error[refinement]"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        findings,
+        [
+            "error[refinement]: docs/deployment/DEP-3.md: 'refines' has 0 links (expected 1)",
+            "error[refinement]: docs/deployment/DEP-4.md: 'refines' must be text or a list of text; quote links, as in \"[[Page]]\"",
+            "error[refinement]: docs/deployment/DEP-5.md: 'refines' links Elsewhere, which is outside the rule's 'to' pages",
+            "error[refinement]: docs/deployment/DEP-6.md: 'refines' has 2 links (expected 1)",
+            "error[refinement]: docs/requirements/JOB-2.md: 'area' does not link DEP-2, whose 'refines' links it",
+            "error[refinement]: docs/requirements/JOB-2.md: 'area' links DEP-9, whose 'refines' does not link back",
+            "error[refinement]: docs/requirements/JOB-3.md: 'area' does not link DEP-9, whose 'refines' links it",
+        ]
+    );
+}

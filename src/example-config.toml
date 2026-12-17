@@ -171,6 +171,20 @@ left = "wiki/papers"
 right = "raw/papers"
 severity = "error"
 
+# --- Reciprocal links ---
+# Pages on two sides link each other through frontmatter fields. Each side
+# takes `dirs` and/or `when` like other rules, the `field` holding its links
+# (text or a list of text, e.g. refines: "[[JOB-2]]"), and an optional exact
+# link `count`. Every `from` link must point at a `to` page that links back;
+# every `to` link into `from` pages must be matched by a link back.
+
+[[rules]]
+check = "reciprocal-link"
+name = "refinement"
+from = { dirs = ["wiki/deployment"], field = "refines", count = 1 }
+to = { dirs = ["wiki/requirements"], field = "area" }
+severity = "error"
+
 # --- Citation patterns ---
 # Detect references in prose that should have corresponding wiki pages.
 #

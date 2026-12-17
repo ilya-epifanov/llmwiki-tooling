@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::config::{MatchMode, RuleConfig, RulePredicate, Severity, WikiConfig};
+use crate::config::{LinkSide, MatchMode, RuleConfig, RulePredicate, Severity, WikiConfig};
 use crate::error::WikiError;
 use crate::frontmatter::Frontmatter;
 use crate::link_index::LinkIndex;
@@ -160,7 +161,165 @@ fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<usize, WikiError> {
             *match_mode,
             *severity,
         ),
+        RuleConfig::ReciprocalLink {
+            name,
+            from,
+            to,
+            severity,
+        } => run_reciprocal_link(wiki, name, from, to, *severity),
     }
+}
+
+/// Links written in one page's frontmatter field.
+struct FieldLinks {
+    /// Number of links written, resolved or not.
+    written: usize,
+    /// Pages the resolvable links point at.
+    pages: Vec<PageId>,
+}
+
+/// Read the links in `field` of the page at `file_path`. A missing field holds
+/// no links; `Err` explains why the field cannot hold links.
+fn field_links(
+    wiki: &Wiki,
+    file_path: &Path,
+    field: &str,
+) -> Result<Result<FieldLinks, String>, WikiError> {
+    let Ok(frontmatter) = wiki.file(file_path)?.frontmatter() else {
+        return Ok(Err("frontmatter is not valid YAML".to_owned()));
+    };
+    let values = match frontmatter.and_then(|fm| fm.get(field)) {
+        None => Vec::new(),
+        Some(serde_yml::Value::String(text)) => vec![text.as_str()],
+        Some(serde_yml::Value::Sequence(items)) => {
+            let Some(texts) = items.iter().map(serde_yml::Value::as_str).collect() else {
+                return Ok(Err(format!(
+                    "'{field}' must be text or a list of text; quote links, as in \"[[Page]]\""
+                )));
+            };
+            texts
+        }
+        Some(_) => {
+            return Ok(Err(format!("'{field}' must be text or a list of text")));
+        }
+    };
+    let links = values
+        .into_iter()
+        .flat_map(crate::markdown_document::parse_internal_links)
+        .collect::<Vec<_>>();
+    Ok(Ok(FieldLinks {
+        written: links.len(),
+        pages: links
+            .iter()
+            .filter_map(|link| wiki.resolve_internal_link(file_path, link))
+            .map(|(page, _)| page.clone())
+            .collect(),
+    }))
+}
+
+/// A page's path and the links in its side's field.
+type SideLinks<'a> = (&'a Path, Result<FieldLinks, String>);
+
+/// The field's links, or `None` after recording why the field cannot hold
+/// links. Records a finding when the link count differs from `side.count`.
+fn valid_field<'a>(
+    path: &Path,
+    side: &LinkSide,
+    field: &'a Result<FieldLinks, String>,
+    findings: &mut Vec<String>,
+) -> Option<&'a FieldLinks> {
+    let field = match field {
+        Ok(field) => field,
+        Err(problem) => {
+            findings.push(format!("{}: {problem}", path.display()));
+            return None;
+        }
+    };
+    if let Some(count) = side.count
+        && field.written != count
+    {
+        findings.push(format!(
+            "{}: '{}' has {} links (expected {count})",
+            path.display(),
+            side.field,
+            field.written
+        ));
+    }
+    Some(field)
+}
+
+/// Each `from` page's field links `to` pages (exactly `count` if set), and each
+/// of those links back in its own field; each link from a `to` page's field
+/// into `from` pages is matched by a link back.
+fn run_reciprocal_link(
+    wiki: &Wiki,
+    name: &str,
+    from: &LinkSide,
+    to: &LinkSide,
+    severity: Severity,
+) -> Result<usize, WikiError> {
+    let side_links = |side: &LinkSide| -> Result<HashMap<PageId, SideLinks>, WikiError> {
+        let mut links = HashMap::new();
+        for page in scoped_pages(wiki, &side.dirs, side.when.as_ref())? {
+            let id = PageId::from_path(&page.file_path).expect("scoped pages are Markdown files");
+            let field = field_links(wiki, &page.file_path, &side.field)?;
+            links.insert(id, (page.rel_path, field));
+        }
+        Ok(links)
+    };
+    let from_links = side_links(from)?;
+    let to_links = side_links(to)?;
+    let links_back = |links: &HashMap<PageId, SideLinks>, page: &PageId, target: &PageId| matches!(links.get(page), Some((_, Ok(field))) if field.pages.contains(target));
+    let display = |page: &PageId| wiki.display_name(page).unwrap_or(page.as_str()).to_owned();
+
+    let mut findings = Vec::new();
+    for (page, (path, field)) in &from_links {
+        let Some(field) = valid_field(path, from, field, &mut findings) else {
+            continue;
+        };
+        for target in &field.pages {
+            match to_links.get(target) {
+                None => findings.push(format!(
+                    "{}: '{}' links {}, which is outside the rule's 'to' pages",
+                    path.display(),
+                    from.field,
+                    display(target)
+                )),
+                Some((target_path, _)) if !links_back(&to_links, target, page) => {
+                    findings.push(format!(
+                        "{}: '{}' does not link {}, whose '{}' links it",
+                        target_path.display(),
+                        to.field,
+                        display(page),
+                        from.field
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    for (page, (path, field)) in &to_links {
+        let Some(field) = valid_field(path, to, field, &mut findings) else {
+            continue;
+        };
+        for source in &field.pages {
+            if from_links.contains_key(source) && !links_back(&from_links, source, page) {
+                findings.push(format!(
+                    "{}: '{}' links {}, whose '{}' does not link back",
+                    path.display(),
+                    to.field,
+                    display(source),
+                    from.field
+                ));
+            }
+        }
+    }
+    findings.sort();
+    findings.dedup();
+    for finding in &findings {
+        eprintln!("{severity}[{name}]: {finding}");
+    }
+    Ok(findings.len())
 }
 
 fn run_broken_links(

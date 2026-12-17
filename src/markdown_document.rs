@@ -10,6 +10,12 @@ use crate::page::{
 
 mod parse;
 
+/// Internal links written in `text`, such as one frontmatter value, with
+/// ranges relative to `text`.
+pub(crate) fn parse_internal_links(text: &str) -> Vec<InternalLinkOccurrence> {
+    parse::extract_body_internal_links(text)
+}
+
 /// Classification of a byte range within a markdown source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RangeKind {

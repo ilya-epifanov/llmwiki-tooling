@@ -69,18 +69,13 @@ pub struct ClassifiedRange {
     pub byte_range: Range<usize>,
 }
 
-/// A standard Markdown link destination with its source byte range.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MarkdownLinkDestination {
-    pub destination: String,
-    pub span: TextSpan,
-}
-
 /// A CommonMark link reference definition and its complete source range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownReferenceDefinition {
     pub label: String,
     pub destination: String,
+    /// Source range of the destination as written, without `<>`.
+    pub destination_range: Option<Range<usize>>,
     pub byte_range: Range<usize>,
 }
 
@@ -91,7 +86,6 @@ pub struct MarkdownDocument {
     headings: OnceCell<Vec<Heading>>,
     frontmatter_values: OnceCell<Vec<FrontmatterValue>>,
     internal_links: OnceCell<Vec<InternalLinkOccurrence>>,
-    markdown_links: OnceCell<Vec<MarkdownLinkDestination>>,
     reference_definitions: OnceCell<Vec<MarkdownReferenceDefinition>>,
     reference_uses: OnceCell<Vec<String>>,
     classified_ranges: OnceCell<Vec<ClassifiedRange>>,
@@ -107,7 +101,6 @@ impl MarkdownDocument {
             headings: OnceCell::new(),
             frontmatter_values: OnceCell::new(),
             internal_links: OnceCell::new(),
-            markdown_links: OnceCell::new(),
             reference_definitions: OnceCell::new(),
             reference_uses: OnceCell::new(),
             classified_ranges: OnceCell::new(),
@@ -197,15 +190,6 @@ impl MarkdownDocument {
         self.internal_links().iter().filter(move |link| {
             matches!(link.span, TextSpan::Value { value, .. }
                 if self.frontmatter_values()[value].field == field)
-        })
-    }
-
-    /// Markdown link destinations in the body and in frontmatter values.
-    pub fn markdown_links(&self) -> &[MarkdownLinkDestination] {
-        self.markdown_links.get_or_init(|| {
-            self.text_regions()
-                .flat_map(|region| parse::extract_markdown_links(&region))
-                .collect()
         })
     }
 

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::edit_plan::{DryRunOutput, EditPlan, EditPlanMode};
 use crate::error::{RenameError, WikiError};
 use crate::inventory::MarkdownFileSet;
-use crate::markdown_links;
+use crate::link_rewrite::{self, PageMove};
 use crate::page::PageId;
 use crate::text_span::TextSpan;
 use crate::wiki::Wiki;
@@ -53,47 +53,6 @@ pub fn rename(
     Ok(())
 }
 
-fn rename_wikilink_target(wikilink: &str, new_name: &str) -> String {
-    let Some(open) = wikilink.find("[[") else {
-        return wikilink.to_owned();
-    };
-    let Some(close) = wikilink.rfind("]]") else {
-        return wikilink.to_owned();
-    };
-
-    let target_start = open + 2;
-    let inner = &wikilink[target_start..close];
-    let target_len = inner.find(['#', '|']).unwrap_or(inner.len());
-    let mut renamed = String::with_capacity(wikilink.len() + new_name.len());
-    renamed.push_str(&wikilink[..target_start]);
-    renamed.push_str(new_name);
-    renamed.push_str(&inner[target_len..]);
-    renamed.push_str(&wikilink[close..]);
-    collapse_redundant_alias(&renamed)
-}
-
-fn collapse_redundant_alias(wikilink: &str) -> String {
-    let Some(open) = wikilink.find("[[") else {
-        return wikilink.to_owned();
-    };
-    let Some(close) = wikilink.rfind("]]") else {
-        return wikilink.to_owned();
-    };
-    let inner = &wikilink[open + 2..close];
-    let Some((target, alias)) = inner.split_once('|') else {
-        return wikilink.to_owned();
-    };
-    if target != alias {
-        return wikilink.to_owned();
-    }
-    format!(
-        "{}[[{}]]{}",
-        &wikilink[..open],
-        target,
-        &wikilink[close + 2..]
-    )
-}
-
 fn plan_rename(
     wiki: &Wiki,
     old_id: &PageId,
@@ -123,41 +82,25 @@ fn plan_rename(
         }
     }
 
+    let moved = renamed_file.map(|(from, to)| PageMove {
+        page: old_id.clone(),
+        from,
+        to,
+    });
     plan.add_scannable_edits(wiki, |file_path, source| {
-        let document = wiki.file(file_path)?;
-        let mut file_edits = Vec::new();
-
-        for link in document.internal_links() {
-            let Some(page) = link.page_name() else {
-                continue;
-            };
-            if wiki.canonical_id(page) != Some(old_id) {
-                continue;
-            }
-            let old_text = document.text(&link.span);
-            let new_text = rename_wikilink_target(old_text, new_name);
-            if new_text != old_text {
-                file_edits.push((link.span.clone(), new_text));
-            }
-        }
-
+        let mut file_edits = match &moved {
+            Some(moved) => link_rewrite::retarget_page(wiki, file_path, moved)?,
+            None => Vec::new(),
+        };
         for (_, right) in &mirror_paths {
             let old_ref = format!("{right}/{old_stem}.md");
             let new_ref = format!("{right}/{new_name}.md");
-            if let Some(pos) = source.find(&old_ref) {
-                file_edits.push((TextSpan::Source(pos..pos + old_ref.len()), new_ref));
-            }
+            file_edits.extend(
+                source
+                    .match_indices(&old_ref)
+                    .map(|(pos, _)| (TextSpan::Source(pos..pos + old_ref.len()), new_ref.clone())),
+            );
         }
-
-        if let Some((old_path, new_path)) = &renamed_file {
-            file_edits.extend(markdown_links::retarget_relative_links(
-                document.markdown_links(),
-                file_path,
-                old_path,
-                new_path,
-            ));
-        }
-
         Ok(file_edits)
     })?;
 

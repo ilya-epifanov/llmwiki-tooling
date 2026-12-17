@@ -83,18 +83,12 @@ pub struct InternalLinkOccurrence {
     pub fragment: Option<LinkFragment>,
     pub display_text: String,
     pub span: TextSpan,
+    /// The destination as written in the link: `Page#Heading` inside an
+    /// Obsidian link, or the path and fragment of an inline Markdown link.
+    /// `None` for reference links, whose destination is in the definition.
+    pub destination: Option<TextSpan>,
     pub reference_label: Option<String>,
     pub embed: bool,
-}
-
-impl InternalLinkOccurrence {
-    /// The page an Obsidian link names, if this is one.
-    pub fn page_name(&self) -> Option<&PageId> {
-        match &self.target {
-            InternalLinkTarget::PageName(page) => Some(page),
-            InternalLinkTarget::Path(_) => None,
-        }
-    }
 }
 
 /// A parsed heading from a markdown file.

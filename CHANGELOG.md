@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - links in frontmatter string values are first-class: lint checks them, they count as inbound links, and `rename`, `move`, `sections rename` and `links format` rewrite them in any YAML scalar style (`links format` keeps them inline)
 
 - `reciprocal-link` rule: pages on two sides must link each other through frontmatter fields, optionally with an exact link count
+- Markdown image links to wiki pages (`![](Page.md)`) are internal links: lint checks them, and `rename` and `move` update them
 
 ### Changed
 
@@ -27,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rename` keeps links that name the page by an alias, which still resolve after the rename
+- `rename` updates every mirror path reference in a file, not only the first
+- `sections rename` changes only the heading part of links that point at a renamed heading; it no longer edits external URLs, broken links or page names that contain the heading text
+- `sections rename --dirs` also updates links from files outside the given directories, and Markdown anchors of later duplicate headings that shift
 - allow unmanaged path-addressed Markdown to share filename stems with managed pages
 - `links fix` keeps the mention's original text, including capitalization, as the link text
 - Reference-style links reuse an existing definition for the same page instead of adding a numbered duplicate

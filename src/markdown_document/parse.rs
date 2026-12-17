@@ -2,9 +2,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use super::{
-    ClassifiedRange, MarkdownLinkDestination, MarkdownReferenceDefinition, RangeKind, TextRegion,
-};
+use super::{ClassifiedRange, MarkdownReferenceDefinition, RangeKind, TextRegion};
 use crate::markdown_links;
 use crate::page::{
     BlockId, Heading, InternalLinkOccurrence, InternalLinkTarget, LinkFragment, LinkStyle, PageId,
@@ -206,6 +204,12 @@ pub(super) fn extract_internal_links(region: &TextRegion<'_>) -> Vec<InternalLin
                 &id,
                 true,
             ),
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                id,
+                ..
+            }) => internal_link(region, range, link_type, &dest_url, &id, true),
             _ => None,
         })
         .collect()
@@ -253,11 +257,18 @@ fn internal_link(
         _ => return None,
     };
 
+    let destination_range = match link_type {
+        LinkType::WikiLink { .. } => wikilink_destination_range(markup, destination),
+        LinkType::Inline => inline_destination_range(markup, destination),
+        _ => None,
+    };
     Some(InternalLinkOccurrence {
         style,
         target,
         fragment,
         display_text: link_text(markup, style),
+        destination: destination_range
+            .map(|inner| region.span(range.start + inner.start..range.start + inner.end)),
         span: region.span(range),
         reference_label: matches!(
             link_type,
@@ -319,50 +330,6 @@ fn link_text(markup: &str, style: LinkStyle) -> String {
     markup.to_owned()
 }
 
-/// Extract standard Markdown link destinations from one text region.
-pub(super) fn extract_markdown_links(region: &TextRegion<'_>) -> Vec<MarkdownLinkDestination> {
-    let source = region.text;
-    let mut links = Vec::new();
-
-    for (event, range) in Parser::new_ext(source, parser_options()).into_offset_iter() {
-        let dest_url = match event {
-            Event::Start(Tag::Link {
-                link_type: LinkType::Inline,
-                dest_url,
-                ..
-            })
-            | Event::Start(Tag::Image {
-                link_type: LinkType::Inline,
-                dest_url,
-                ..
-            }) => dest_url,
-            _ => continue,
-        };
-        if let Some(dest_range) = inline_destination_range(&source[range.clone()], &dest_url) {
-            links.push(MarkdownLinkDestination {
-                destination: dest_url.to_string(),
-                span: region.span(range.start + dest_range.start..range.start + dest_range.end),
-            });
-        }
-    }
-
-    let parser = Parser::new_ext(source, parser_options());
-    links.extend(
-        parser
-            .reference_definitions()
-            .iter()
-            .filter_map(|(_, definition)| {
-                reference_definition_destination_range(source, definition.span.clone()).map(
-                    |byte_range| MarkdownLinkDestination {
-                        destination: definition.dest.to_string(),
-                        span: region.span(byte_range),
-                    },
-                )
-            }),
-    );
-    links
-}
-
 /// Labels used by reference links and images, one entry per use.
 pub(super) fn extract_reference_uses(source: &str) -> Vec<String> {
     Parser::new_ext(source, parser_options())
@@ -389,11 +356,23 @@ pub(super) fn extract_reference_definitions(source: &str) -> Vec<MarkdownReferen
         .map(|(label, definition)| MarkdownReferenceDefinition {
             label: label.to_owned(),
             destination: definition.dest.to_string(),
+            destination_range: reference_definition_destination_range(
+                source,
+                definition.span.clone(),
+            ),
             byte_range: definition.span.clone(),
         })
         .collect::<Vec<_>>();
     definitions.sort_by_key(|definition| definition.byte_range.start);
     definitions
+}
+
+/// The range of `destination` right after the opening `[[` of an Obsidian link.
+fn wikilink_destination_range(markup: &str, destination: &str) -> Option<Range<usize>> {
+    let start = markup.find("[[")? + 2;
+    markup[start..]
+        .starts_with(destination)
+        .then_some(start..start + destination.len())
 }
 
 fn inline_destination_range(markup: &str, dest_url: &str) -> Option<Range<usize>> {
@@ -657,8 +636,8 @@ mod tests {
         let wikilinks = body_links(source);
         assert_eq!(wikilinks.len(), 1);
         assert_eq!(
-            wikilinks[0].page_name(),
-            Some(&PageId::from("post-training"))
+            wikilinks[0].target,
+            InternalLinkTarget::PageName(PageId::from("post-training"))
         );
         assert_eq!(
             wikilinks[0].fragment,
@@ -672,8 +651,8 @@ mod tests {
         let wikilinks = body_links(source);
         assert_eq!(wikilinks.len(), 1);
         assert_eq!(
-            wikilinks[0].page_name(),
-            Some(&PageId::from("post-training"))
+            wikilinks[0].target,
+            InternalLinkTarget::PageName(PageId::from("post-training"))
         );
     }
 
@@ -772,5 +751,57 @@ mod tests {
         let links = body_links(source);
         assert_eq!(links[0].span, TextSpan::Source(4..12));
         assert_eq!(links[0].display_text, "Page");
+    }
+
+    fn destinations(source: &str) -> Vec<&str> {
+        let document = crate::markdown_document::MarkdownDocument::new(source.to_owned());
+        let mut texts = body_links(source)
+            .into_iter()
+            .filter_map(|link| link.destination)
+            .map(|span| match span {
+                TextSpan::Source(range) => range,
+                TextSpan::Value { .. } => unreachable!("body link"),
+            })
+            .chain(
+                document
+                    .reference_definitions()
+                    .iter()
+                    .filter_map(|definition| definition.destination_range.clone()),
+            )
+            .collect::<Vec<_>>();
+        texts.sort_by_key(|range| range.start);
+        texts.into_iter().map(|range| &source[range]).collect()
+    }
+
+    #[test]
+    fn destination_spans_cover_only_the_written_destination() {
+        assert_eq!(
+            destinations("See [[Page#Heading|alias]] and ![[Embed]].\n"),
+            ["Page#Heading", "Embed"]
+        );
+        assert_eq!(
+            destinations("See [topic](topics/old.md \"topics/old.md\").\n"),
+            ["topics/old.md"]
+        );
+        assert_eq!(
+            destinations("See [topic](topics/Old(Name).md).\n"),
+            ["topics/Old(Name).md"]
+        );
+        assert_eq!(
+            destinations("See [t](<topics/Old Name.md#h>).\n"),
+            ["topics/Old Name.md#h"]
+        );
+        assert_eq!(
+            destinations("See [topic][topic].\n\n[topic]: topics/old.md \"title\"\n"),
+            ["topics/old.md"]
+        );
+        assert_eq!(
+            destinations("See [topic].\n\n[topic]:\n  topics/Old%20Name.md \"title\"\n"),
+            ["topics/Old%20Name.md"]
+        );
+        assert_eq!(
+            destinations("[foo\\]:bar]: topics/Old%20Name.md\n"),
+            ["topics/Old%20Name.md"]
+        );
     }
 }

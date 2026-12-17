@@ -35,13 +35,6 @@ impl TextSpan {
             },
         }
     }
-
-    /// Length of the spanned text in bytes.
-    pub fn len(&self) -> usize {
-        match self {
-            Self::Source(range) | Self::Value { within: range, .. } => range.len(),
-        }
-    }
 }
 
 /// Replacements addressed by `TextSpan`, as scans over a document produce them.

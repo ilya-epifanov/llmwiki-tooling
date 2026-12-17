@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::edit_plan::{DryRunOutput, EditPlan, EditPlanMode};
 use crate::error::WikiError;
+use crate::link_rewrite::{self, PageMove};
 use crate::markdown_links;
 use crate::page::PageId;
 use crate::wiki::Wiki;
@@ -13,7 +14,7 @@ pub fn move_page(
     write: bool,
 ) -> Result<(), WikiError> {
     let page_id = PageId::from(page_name);
-    let Some((_, rel_path)) = wiki.find(page_name) else {
+    let Some((page_id, rel_path)) = wiki.find(page_name) else {
         return Err(WikiError::PageNotFound(page_id));
     };
 
@@ -27,7 +28,7 @@ pub fn move_page(
         return Err(WikiError::TargetPathExists { path: new_path });
     }
 
-    let plan = plan_move(wiki, old_path, new_path)?;
+    let plan = plan_move(wiki, page_id.clone(), old_path, new_path)?;
     plan.execute(
         wiki,
         EditPlanMode::from_write_flag(
@@ -42,17 +43,12 @@ pub fn move_page(
     Ok(())
 }
 
-fn plan_move(wiki: &Wiki, old_path: PathBuf, new_path: PathBuf) -> Result<EditPlan, WikiError> {
+fn plan_move(wiki: &Wiki, page: PageId, from: PathBuf, to: PathBuf) -> Result<EditPlan, WikiError> {
     let mut plan = EditPlan::new();
-    plan.move_file(old_path.clone(), new_path.clone());
-
+    plan.move_file(from.clone(), to.clone());
+    let moved = PageMove { page, from, to };
     plan.add_scannable_edits(wiki, |file_path, _source| {
-        let links = wiki.file(file_path)?.markdown_links();
-        Ok(if file_path == old_path.as_path() {
-            markdown_links::rebase_relative_links(links, &old_path, &new_path)
-        } else {
-            markdown_links::retarget_relative_links(links, file_path, &old_path, &new_path)
-        })
+        link_rewrite::retarget_page(wiki, file_path, &moved)
     })?;
     Ok(plan)
 }

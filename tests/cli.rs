@@ -1097,3 +1097,94 @@ fn rename_rewrites_links_in_multiline_frontmatter_values() {
     let lint = run(dir.path(), &["lint"]);
     assert!(lint.status.success(), "{}", text(&lint.stderr));
 }
+
+fn write_topics_wiki(root: &Path, pages: &[(&str, &str)]) {
+    std::fs::create_dir(root.join("topics")).unwrap();
+    std::fs::write(
+        root.join("wiki.toml"),
+        "index = \"\"\n\n[[directories]]\npath = \"topics\"\n",
+    )
+    .unwrap();
+    for (path, content) in pages {
+        std::fs::write(root.join(path), content).unwrap();
+    }
+}
+
+#[test]
+fn rename_keeps_links_that_name_an_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            ("topics/Old.md", "---\naliases: [Env]\n---\n# Old\n"),
+            (
+                "overview.md",
+                "See [[Env]], [[old#Old]] and [[Old|text]].\n",
+            ),
+        ],
+    );
+
+    let output = run(dir.path(), &["rename", "Old", "New", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
+        "See [[Env]], [[New#Old]] and [[New|text]].\n"
+    );
+}
+
+#[test]
+fn sections_rename_edits_only_fragments_of_links_to_renamed_headings() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            ("topics/Target.md", "# Target\n\n## Setup\n"),
+            ("topics/Setup Notes.md", "# Setup Notes\n"),
+            (
+                "overview.md",
+                "See [[Target#Setup|Setup]], [[Setup Notes#Setup]], [[Missing#Setup]], [ext](https://example.com/x#setup) and [t](topics/Target.md#setup).\n",
+            ),
+        ],
+    );
+
+    let output = run(
+        dir.path(),
+        &["sections", "rename", "Setup", "Install", "--write"],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
+        "See [[Target#Install|Setup]], [[Setup Notes#Setup]], [[Missing#Setup]], [ext](https://example.com/x#setup) and [t](topics/Target.md#install).\n"
+    );
+}
+
+#[test]
+fn sections_rename_updates_links_from_outside_dirs_and_shifted_anchors() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            ("topics/Target.md", "# Target\n\n## Setup\n\n## Install\n"),
+            (
+                "overview.md",
+                "[a](topics/Target.md#setup) [b](topics/Target.md#install)\n",
+            ),
+        ],
+    );
+
+    let output = run(
+        dir.path(),
+        &[
+            "sections", "rename", "Setup", "Install", "--dirs", "topics", "--write",
+        ],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("topics/Target.md")).unwrap(),
+        "# Target\n\n## Install\n\n## Install\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
+        "[a](topics/Target.md#install) [b](topics/Target.md#install-1)\n"
+    );
+}

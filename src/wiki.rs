@@ -266,7 +266,17 @@ impl Wiki {
         source_path: &Path,
         link: &InternalLinkOccurrence,
     ) -> Option<(&PageId, &PathBuf)> {
-        match &link.target {
+        self.resolve_target(source_path, &link.target)
+    }
+
+    /// Resolve a link target written in the file at `source_path`. An empty
+    /// target names the source file itself.
+    pub fn resolve_target(
+        &self,
+        source_path: &Path,
+        target: &InternalLinkTarget,
+    ) -> Option<(&PageId, &PathBuf)> {
+        match target {
             InternalLinkTarget::PageName(page) => {
                 if page.as_str().is_empty() {
                     let source = self.rel_path(source_path);

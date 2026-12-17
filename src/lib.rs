@@ -6,6 +6,7 @@ mod frontmatter;
 mod inventory;
 mod link_format;
 mod link_index;
+mod link_rewrite;
 mod markdown_document;
 mod markdown_links;
 mod mention;

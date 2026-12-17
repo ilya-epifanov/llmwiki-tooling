@@ -2,71 +2,6 @@ use std::path::{Component, Path, PathBuf};
 
 use pulldown_cmark::Parser;
 
-use crate::markdown_document::MarkdownLinkDestination;
-use crate::text_span::Edits;
-
-pub(crate) fn rebase_relative_links(
-    links: &[MarkdownLinkDestination],
-    old_path: &Path,
-    new_path: &Path,
-) -> Edits {
-    let old_parent = old_path.parent().unwrap_or_else(|| Path::new(""));
-    let new_parent = new_path.parent().unwrap_or_else(|| Path::new(""));
-    markdown_link_edits(links, |dest| {
-        let (path_part, suffix) = split_suffix(dest)?;
-        if !is_relative_md_path(path_part) {
-            return None;
-        }
-        let path_part = decode_url_path(path_part)?;
-        let target = normalize_path(old_parent.join(path_part));
-        let target = if target == old_path {
-            new_path.to_path_buf()
-        } else {
-            target
-        };
-        Some(markdown_url(&relative_path(new_parent, &target), suffix))
-    })
-}
-
-pub(crate) fn retarget_relative_links(
-    links: &[MarkdownLinkDestination],
-    source_path: &Path,
-    old_path: &Path,
-    new_path: &Path,
-) -> Edits {
-    let source_parent = source_path.parent().unwrap_or_else(|| Path::new(""));
-    markdown_link_edits(links, |dest| {
-        let (path_part, suffix) = split_suffix(dest)?;
-        if !is_relative_md_path(path_part) {
-            return None;
-        }
-        let path_part = decode_url_path(path_part)?;
-        let target = normalize_path(source_parent.join(path_part));
-        (target == old_path).then(|| markdown_url(&relative_path(source_parent, new_path), suffix))
-    })
-}
-
-fn markdown_link_edits<F>(links: &[MarkdownLinkDestination], mut replacement: F) -> Edits
-where
-    F: FnMut(&str) -> Option<String>,
-{
-    let mut edits = Vec::new();
-    for link in links {
-        let Some(new_dest) = replacement(&link.destination) else {
-            continue;
-        };
-        if new_dest != link.destination {
-            edits.push((link.span.clone(), new_dest));
-        }
-    }
-    edits
-}
-
-fn split_suffix(dest: &str) -> Option<(&str, &str)> {
-    let (path, suffix) = dest.split_once('#').unwrap_or((dest, ""));
-    (!path.is_empty()).then_some((path, suffix))
-}
-
 pub(crate) fn is_relative_md_path(path: &str) -> bool {
     let Some(decoded) = decode_url_path(path) else {
         return false;
@@ -81,11 +16,12 @@ pub(crate) fn is_relative_md_path(path: &str) -> bool {
             .is_some_and(|ext| ext == "md")
 }
 
-fn markdown_url(path: &Path, suffix: &str) -> String {
+/// A relative path as a Markdown destination, with an optional fragment.
+pub(crate) fn markdown_url(path: &Path, fragment: Option<&str>) -> String {
     let mut out = encode_url_path(&path.to_string_lossy().replace('\\', "/"));
-    if !suffix.is_empty() {
+    if let Some(fragment) = fragment {
         out.push('#');
-        out.push_str(suffix);
+        out.push_str(fragment);
     }
     out
 }
@@ -182,99 +118,4 @@ pub(crate) fn escape_reference_label(label: &str) -> String {
         .replace('\\', "\\\\")
         .replace('[', "\\[")
         .replace(']', "\\]")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::markdown_document::MarkdownDocument;
-
-    fn document(source: &str) -> MarkdownDocument {
-        MarkdownDocument::new(source.to_owned())
-    }
-
-    #[test]
-    fn retargets_inline_destination_without_touching_title() {
-        let source = "See [topic](topics/old.md \"topics/old.md\").\n";
-        let document = document(source);
-        let edits = retarget_relative_links(
-            document.markdown_links(),
-            Path::new("/repo/overview.md"),
-            Path::new("/repo/topics/old.md"),
-            Path::new("/repo/topics/new.md"),
-        );
-
-        assert_eq!(
-            document.apply_edits(edits).expect("valid edits"),
-            "See [topic](topics/new.md \"topics/old.md\").\n"
-        );
-    }
-
-    #[test]
-    fn retargets_reference_definition_destination() {
-        let source = "See [topic][topic].\n\n[topic]: topics/old.md \"title\"\n";
-        let document = document(source);
-        let edits = retarget_relative_links(
-            document.markdown_links(),
-            Path::new("/repo/overview.md"),
-            Path::new("/repo/topics/old.md"),
-            Path::new("/repo/topics/new.md"),
-        );
-
-        assert_eq!(
-            document.apply_edits(edits).expect("valid edits"),
-            "See [topic][topic].\n\n[topic]: topics/new.md \"title\"\n"
-        );
-    }
-
-    #[test]
-    fn retargets_multiline_reference_definition_destination() {
-        let source = "See [topic].\n\n[topic]:\n  topics/Old%20Name.md \"title\"\n";
-        let document = document(source);
-        let edits = retarget_relative_links(
-            document.markdown_links(),
-            Path::new("/repo/overview.md"),
-            Path::new("/repo/topics/Old Name.md"),
-            Path::new("/repo/topics/New Name.md"),
-        );
-
-        assert_eq!(
-            document.apply_edits(edits).expect("valid edits"),
-            "See [topic].\n\n[topic]:\n  topics/New%20Name.md \"title\"\n"
-        );
-    }
-
-    #[test]
-    fn retargets_balanced_inline_destination() {
-        let source = "See [topic](topics/Old(Name).md).\n";
-        let document = document(source);
-        let edits = retarget_relative_links(
-            document.markdown_links(),
-            Path::new("/repo/overview.md"),
-            Path::new("/repo/topics/Old(Name).md"),
-            Path::new("/repo/topics/New(Name).md"),
-        );
-
-        assert_eq!(
-            document.apply_edits(edits).expect("valid edits"),
-            "See [topic](topics/New(Name).md).\n"
-        );
-    }
-
-    #[test]
-    fn retargets_definition_after_escaped_label_delimiter() {
-        let source = "[foo\\]:bar]: topics/Old%20Name.md\n";
-        let document = document(source);
-        let edits = retarget_relative_links(
-            document.markdown_links(),
-            Path::new("/repo/overview.md"),
-            Path::new("/repo/topics/Old Name.md"),
-            Path::new("/repo/topics/New Name.md"),
-        );
-
-        assert_eq!(
-            document.apply_edits(edits).expect("valid edits"),
-            "[foo\\]:bar]: topics/New%20Name.md\n"
-        );
-    }
 }

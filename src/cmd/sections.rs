@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use crate::config::WikiConfig;
 use crate::edit_plan::{DryRunOutput, EditPlan, EditPlanMode};
 use crate::error::WikiError;
-use crate::page::{LinkFragment, github_heading_anchor};
+use crate::link_rewrite;
 use crate::text_span::TextSpan;
 use crate::wiki::Wiki;
 
@@ -15,72 +17,30 @@ pub fn rename(
 ) -> Result<usize, WikiError> {
     let mut plan = EditPlan::new();
 
+    let renamed_in = |rel_path: &Path| {
+        dirs.as_ref()
+            .is_none_or(|dir_filter| WikiConfig::matches_dirs(rel_path, dir_filter))
+    };
     plan.add_scannable_edits(wiki, |file_path, source| {
-        let rel_path = wiki.rel_path(file_path);
-
-        // If dirs filter is set, skip files outside those directories
-        if let Some(dir_filter) = dirs
-            && !WikiConfig::matches_dirs(rel_path, dir_filter)
-        {
-            return Ok(Vec::new());
+        let mut file_edits =
+            link_rewrite::retarget_headings(wiki, file_path, old_name, new_name, &renamed_in)?;
+        if !renamed_in(wiki.rel_path(file_path)) {
+            return Ok(file_edits);
         }
-
-        let mut file_edits = Vec::new();
-
-        let document = wiki.file(file_path)?;
-
-        // Find heading occurrences to rename
-        for h in document.headings() {
-            if h.text.eq_ignore_ascii_case(old_name) {
-                // Replace just the heading text within the heading range.
-                // The heading range includes `## ` prefix. Find the text portion.
-                let heading_src = &source[h.byte_range.clone()];
-                if let Some(text_offset) = heading_src.find(&h.text) {
-                    let abs_start = h.byte_range.start + text_offset;
-                    let abs_end = abs_start + h.text.len();
-                    file_edits.push((TextSpan::Source(abs_start..abs_end), new_name.to_owned()));
-                }
-            }
-        }
-
-        // Find wikilink heading fragment references: [[page#Old Name]] -> [[page#New Name]]
-        for link in document.internal_links() {
-            if link.page_name().is_some()
-                && let Some(LinkFragment::Heading(heading)) = &link.fragment
-                && heading.eq_ignore_ascii_case(old_name)
-            {
-                let old_text = document.text(&link.span);
-                let new_text = old_text.replace(heading.as_str(), new_name);
-                if new_text != old_text {
-                    file_edits.push((link.span.clone(), new_text));
-                }
-            }
-        }
-
-        let old_anchor = github_heading_anchor(old_name);
-        let new_anchor = github_heading_anchor(new_name);
-        for link in document.markdown_links() {
-            let Some((_, fragment)) = link.destination.split_once('#') else {
+        for heading in wiki.file(file_path)?.headings() {
+            if !heading.text.eq_ignore_ascii_case(old_name) {
                 continue;
-            };
-            let replacement = if fragment == old_anchor {
-                Some(new_anchor.clone())
-            } else {
-                fragment
-                    .strip_prefix(&old_anchor)
-                    .filter(|suffix| {
-                        suffix.strip_prefix('-').is_some_and(|number| {
-                            number.chars().all(|character| character.is_ascii_digit())
-                        })
-                    })
-                    .map(|suffix| format!("{new_anchor}{suffix}"))
-            };
-            if let Some(replacement) = replacement {
-                let end = link.span.len();
-                file_edits.push((link.span.sub(end - fragment.len()..end), replacement));
+            }
+            // The heading range includes the `## ` prefix.
+            let heading_source = &source[heading.byte_range.clone()];
+            if let Some(text_offset) = heading_source.find(&heading.text) {
+                let start = heading.byte_range.start + text_offset;
+                file_edits.push((
+                    TextSpan::Source(start..start + heading.text.len()),
+                    new_name.to_owned(),
+                ));
             }
         }
-
         Ok(file_edits)
     })?;
 

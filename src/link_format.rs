@@ -508,10 +508,10 @@ fn markdown_page_destination(file_path: &Path, wiki: &Wiki, target_path: &Path) 
         .rel_path(file_path)
         .parent()
         .unwrap_or_else(|| Path::new(""));
-    let path = markdown_links::relative_path(source_parent, target_path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    markdown_links::encode_url_path(&path)
+    markdown_links::markdown_url(
+        &markdown_links::relative_path(source_parent, target_path),
+        None,
+    )
 }
 
 fn logical_label(display_name: &str, fragment: Option<&LinkFragment>) -> String {

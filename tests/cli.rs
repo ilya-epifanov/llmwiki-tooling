@@ -901,3 +901,99 @@ fn lint_reports_conflicting_and_unused_definitions() {
     );
     assert_eq!(stderr.matches("unused-definition").count(), 1, "{stderr}");
 }
+
+/// Markdown wiki with frontmatter links: `docs/deployment/DEP-1.md` refines
+/// `JOB-2` and lists `JOB-3` in a single-quoted value; `JOB-2` links back.
+fn write_frontmatter_links_fixture(root: &Path) {
+    std::fs::create_dir_all(root.join("docs/deployment")).unwrap();
+    std::fs::create_dir_all(root.join("docs/requirements")).unwrap();
+    std::fs::write(
+        root.join("wiki.toml"),
+        "index = \"\"\n\n[linking]\nlink_style = \"markdown\"\nreference_style_threshold = 1\n\n[[directories]]\npath = \"docs\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("docs/deployment/DEP-1.md"),
+        "---\nrefines: \"[JOB-2](../requirements/JOB-2.md)\"\nalso: '[[JOB-3]]'\n# old: \"[[Gone]]\"\n---\n# DEP-1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("docs/requirements/JOB-2.md"),
+        "---\narea:\n  - \"[DEP-1](../deployment/DEP-1.md)\"\n---\n# JOB-2\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("docs/requirements/JOB-3.md"), "# JOB-3\n").unwrap();
+}
+
+#[test]
+fn lint_counts_and_checks_frontmatter_links() {
+    let dir = tempfile::tempdir().unwrap();
+    write_frontmatter_links_fixture(dir.path());
+    let clean = run(dir.path(), &["lint"]);
+    assert!(clean.status.success(), "{}", text(&clean.stderr));
+
+    std::fs::write(
+        dir.path().join("docs/requirements/JOB-3.md"),
+        "---\nsee: \"[[Missing]]\"\n---\n# JOB-3\n",
+    )
+    .unwrap();
+    let broken = run(dir.path(), &["lint"]);
+    assert!(
+        text(&broken.stderr)
+            .contains("error[broken-link]: [[Missing]] in docs/requirements/JOB-3.md"),
+        "{}",
+        text(&broken.stderr)
+    );
+}
+
+#[test]
+fn rename_and_move_rewrite_frontmatter_links_as_yaml() {
+    let dir = tempfile::tempdir().unwrap();
+    write_frontmatter_links_fixture(dir.path());
+    let dep = dir.path().join("docs/deployment/DEP-1.md");
+
+    let rename = run(dir.path(), &["rename", "JOB-3", "Bob's job", "--write"]);
+    assert!(rename.status.success(), "{}", text(&rename.stderr));
+    assert!(
+        std::fs::read_to_string(&dep)
+            .unwrap()
+            .contains("also: '[[Bob''s job]]'\n"),
+        "{}",
+        std::fs::read_to_string(&dep).unwrap()
+    );
+
+    let rename = run(
+        dir.path(),
+        &["rename", "Bob's job", "Say \"hi\"", "--write"],
+    );
+    assert!(rename.status.success(), "{}", text(&rename.stderr));
+    assert!(
+        std::fs::read_to_string(&dep)
+            .unwrap()
+            .contains("also: '[[Say \"hi\"]]'\n")
+    );
+
+    std::fs::create_dir(dir.path().join("docs/deploy2")).unwrap();
+    let moved = run(dir.path(), &["move", "DEP-1", "docs/deploy2", "--write"]);
+    assert!(moved.status.success(), "{}", text(&moved.stderr));
+    assert!(
+        std::fs::read_to_string(dir.path().join("docs/requirements/JOB-2.md"))
+            .unwrap()
+            .contains("  - \"[DEP-1](../deploy2/DEP-1.md)\"\n")
+    );
+
+    let lint = run(dir.path(), &["lint"]);
+    assert!(lint.status.success(), "{}", text(&lint.stderr));
+}
+
+#[test]
+fn links_format_keeps_frontmatter_links_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    write_frontmatter_links_fixture(dir.path());
+    let output = run(dir.path(), &["links", "format", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("docs/deployment/DEP-1.md")).unwrap(),
+        "---\nrefines: \"[JOB-2](../requirements/JOB-2.md)\"\nalso: '[JOB-3](../requirements/JOB-3.md)'\n# old: \"[[Gone]]\"\n---\n# DEP-1\n"
+    );
+}

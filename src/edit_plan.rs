@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::error::WikiError;
+use crate::frontmatter::{self, ScalarQuote};
 use crate::splice;
 use crate::wiki::Wiki;
 
@@ -91,11 +92,8 @@ impl EditPlan {
     {
         for file_path in wiki.scannable_files() {
             let source = wiki.file(file_path)?.source();
-            self.add_edits(
-                file_path.clone(),
-                source,
-                edits_for_file(file_path, source)?,
-            )?;
+            let edits = escape_frontmatter_edits(source, edits_for_file(file_path, source)?);
+            self.add_edits(file_path.clone(), source, edits)?;
         }
         Ok(())
     }
@@ -241,6 +239,27 @@ fn validate_edits(
         }
     }
     Ok(())
+}
+
+/// Scannable edits write Markdown text. An edit inside a quoted frontmatter
+/// value, such as a rewritten link, is escaped for that value's quoting.
+fn escape_frontmatter_edits(source: &str, edits: Edits) -> Edits {
+    let values = frontmatter::scalar_spans(source);
+    if values.is_empty() {
+        return edits;
+    }
+    edits
+        .into_iter()
+        .map(|(range, text)| {
+            let quote = values
+                .iter()
+                .find(|value| {
+                    value.byte_range.start <= range.start && range.end <= value.byte_range.end
+                })
+                .map_or(ScalarQuote::None, |value| value.quote);
+            (range, quote.escape(&text))
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -76,6 +76,7 @@ impl LinkIndex {
                 outbound_links.push(WikilinkOccurrence {
                     page: target,
                     fragment: link.fragment.clone(),
+                    markup: link.markup.clone(),
                     byte_range: link.byte_range.clone(),
                 });
 

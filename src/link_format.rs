@@ -24,6 +24,11 @@ struct ResolvedLink {
     name: Option<String>,
     /// Source character right after `byte_range`.
     next_char: Option<char>,
+    /// Inside a frontmatter value, where Reference-style links cannot resolve.
+    in_frontmatter: bool,
+    /// The source text `byte_range` holds, decoded from YAML escaping in
+    /// frontmatter.
+    markup: String,
     page: PageId,
     target_path: PathBuf,
     display_name: String,
@@ -46,6 +51,8 @@ impl ResolvedLink {
                 .then(|| wiki.link_name(page, &display_text).map(str::to_owned))
                 .flatten(),
             next_char: source[byte_range.end..].chars().next(),
+            in_frontmatter: false,
+            markup: source[byte_range.clone()].to_owned(),
             byte_range,
             display_text,
             page: page.clone(),
@@ -90,15 +97,19 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
             continue;
         };
         converted_reference_labels.extend(link.reference_label.clone());
-        resolved.push(ResolvedLink::new(
-            wiki,
-            source,
-            link.byte_range.clone(),
-            link.display_text.clone(),
-            page,
-            target_path,
-            fragment,
-        ));
+        resolved.push(ResolvedLink {
+            in_frontmatter: link.in_frontmatter,
+            markup: link.markup.clone(),
+            ..ResolvedLink::new(
+                wiki,
+                source,
+                link.byte_range.clone(),
+                link.display_text.clone(),
+                page,
+                target_path,
+                fragment,
+            )
+        });
     }
 
     let target_counts = count_targets(resolved.iter().map(|link| &link.page));
@@ -141,7 +152,7 @@ pub(crate) fn format_document(wiki: &Wiki, file_path: &Path) -> Result<FormatOut
             &mut definitions,
             &mut reserved_labels,
         );
-        if source[link.byte_range.clone()] != replacement {
+        if link.markup != replacement {
             edits.push((link.byte_range.clone(), replacement));
         }
     }
@@ -254,7 +265,10 @@ fn render_link(
     match wiki.config().linking.link_style {
         LinkStyle::Obsidian => obsidian_link(link),
         LinkStyle::Markdown => match wiki.config().linking.reference_links {
-            Some(references) if target_counts[&link.page] >= references.threshold.get() => {
+            Some(references)
+                if !link.in_frontmatter
+                    && target_counts[&link.page] >= references.threshold.get() =>
+            {
                 reference_link(
                     file_path,
                     wiki,

@@ -77,6 +77,109 @@ pub(crate) fn set_field_edit(
     ))
 }
 
+/// How a frontmatter string value is written, which decides how text inserted
+/// into it must be escaped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarQuote {
+    /// Plain or block scalar: inserted text is used as written.
+    None,
+    /// `'...'`: a quote is written `''`.
+    Single,
+    /// `"..."`: backslash escapes.
+    Double,
+}
+
+impl ScalarQuote {
+    /// Encode Markdown text for insertion inside a scalar of this style.
+    pub(crate) fn escape(self, text: &str) -> String {
+        match self {
+            Self::None => text.to_owned(),
+            Self::Single => text.replace('\'', "''"),
+            Self::Double => text.replace('\\', "\\\\").replace('"', "\\\""),
+        }
+    }
+}
+
+/// A frontmatter string value: the source byte range of its text, without
+/// quotes, its quoting, and its decoded value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScalarSpan {
+    pub byte_range: Range<usize>,
+    pub quote: ScalarQuote,
+    pub value: String,
+}
+
+impl ScalarSpan {
+    /// Source offset of each byte of `value`, plus one for its end. `None` when
+    /// the value does not decode byte by byte from its source text, as with a
+    /// quoted value folded over several lines.
+    pub(crate) fn source_offsets(&self, source: &str) -> Option<Vec<usize>> {
+        let raw = &source[self.byte_range.clone()];
+        let base = self.byte_range.start;
+        let mut decoded = String::new();
+        let mut offsets = Vec::new();
+        let mut chars = raw.char_indices().peekable();
+        while let Some((offset, character)) = chars.next() {
+            let decoded_char = match (self.quote, character) {
+                (ScalarQuote::Single, '\'') => {
+                    chars.next_if(|&(_, next)| next == '\'')?;
+                    '\''
+                }
+                (ScalarQuote::Double, '\\') => match chars.next()?.1 {
+                    escaped @ ('\\' | '"' | '/') => escaped,
+                    't' => '\t',
+                    _ => return None,
+                },
+                (_, character) => character,
+            };
+            offsets.extend(std::iter::repeat_n(base + offset, decoded_char.len_utf8()));
+            decoded.push(decoded_char);
+        }
+        offsets.push(base + raw.len());
+        (decoded == self.value).then_some(offsets)
+    }
+}
+
+/// Every string value in the source's frontmatter, in source order. Empty when
+/// there is no frontmatter or it is not valid YAML; `parse_frontmatter` reports
+/// the latter.
+pub(crate) fn scalar_spans(source: &str) -> Vec<ScalarSpan> {
+    use saphyr_parser::{Event, Parser, ScalarStyle};
+
+    let Some((yaml, _)) = split_frontmatter(source) else {
+        return Vec::new();
+    };
+    let yaml_start = yaml.as_ptr() as usize - source.as_ptr() as usize;
+    // saphyr marks positions in characters; map them to byte offsets.
+    let byte_offsets = yaml
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .chain([yaml.len()])
+        .collect::<Vec<_>>();
+    let mut spans = Vec::new();
+    for event in Parser::new_from_str(yaml) {
+        let Ok((Event::Scalar(value, style, _, _), span)) = event else {
+            if event.is_err() {
+                return Vec::new();
+            }
+            continue;
+        };
+        let start = byte_offsets[span.start.index()];
+        let end = byte_offsets[span.end.index()];
+        let (quote, quote_len) = match style {
+            ScalarStyle::SingleQuoted => (ScalarQuote::Single, 1),
+            ScalarStyle::DoubleQuoted => (ScalarQuote::Double, 1),
+            _ => (ScalarQuote::None, 0),
+        };
+        spans.push(ScalarSpan {
+            byte_range: yaml_start + start + quote_len..yaml_start + end - quote_len,
+            quote,
+            value: value.into_owned(),
+        });
+    }
+    spans
+}
+
 /// Split frontmatter from markdown source. Returns `(yaml_str, yaml_byte_range)` if present.
 fn split_frontmatter(source: &str) -> Option<(&str, Range<usize>)> {
     let trimmed = source.strip_prefix("---")?;
@@ -196,5 +299,52 @@ mod tests {
             set_field_edit(Some(&fm), "owner", "alice"),
             Err(FrontmatterError::NotMapping)
         ));
+    }
+
+    #[test]
+    fn scalar_spans_cover_value_text() {
+        let source = "---\ntitle: Bob's page\nrefines: \"[[JOB-2]]\"\narea: ['[x](../x.md)', \"é [[Y]]\"]\n# note: \"[[Z]]\"\n---\nBody\n";
+        let spans = scalar_spans(source)
+            .into_iter()
+            .map(|span| (&source[span.byte_range.clone()], span.quote))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spans,
+            [
+                ("title", ScalarQuote::None),
+                ("Bob's page", ScalarQuote::None),
+                ("refines", ScalarQuote::None),
+                ("[[JOB-2]]", ScalarQuote::Double),
+                ("area", ScalarQuote::None),
+                ("[x](../x.md)", ScalarQuote::Single),
+                ("é [[Y]]", ScalarQuote::Double),
+            ]
+        );
+    }
+
+    #[test]
+    fn scalar_quote_escapes_inserted_text() {
+        assert_eq!(ScalarQuote::Single.escape("Bob's"), "Bob''s");
+        assert_eq!(ScalarQuote::Double.escape(r#"a"b\c"#), r#"a\"b\\c"#);
+        assert_eq!(ScalarQuote::None.escape("a'b"), "a'b");
+    }
+
+    #[test]
+    fn source_offsets_map_decoded_value_to_source() {
+        let source = "---\na: 'Bob''s [[X]]'\nb: \"q\\\"[[Y]]\"\nc: \"one\n  two\"\n---\n";
+        let spans = scalar_spans(source);
+        let single = &spans[1];
+        assert_eq!(single.value, "Bob's [[X]]");
+        let offsets = single.source_offsets(source).unwrap();
+        let link = single.value.find("[[").unwrap();
+        assert_eq!(&source[offsets[link]..offsets[single.value.len()]], "[[X]]");
+        assert_eq!(&source[offsets[3]..offsets[5]], "''s");
+
+        let double = &spans[3];
+        assert_eq!(double.value, "q\"[[Y]]");
+        let offsets = double.source_offsets(source).unwrap();
+        assert_eq!(&source[offsets[1]..offsets[2]], "\\\"");
+
+        assert_eq!(spans[5].source_offsets(source), None, "folded value");
     }
 }

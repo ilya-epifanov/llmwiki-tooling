@@ -130,7 +130,7 @@ fn plan_rename(
             if wiki.canonical_id(&wl.page) != Some(old_id) {
                 continue;
             }
-            let old_text = &source[wl.byte_range.clone()];
+            let old_text = wl.markup.as_str();
             let new_text = rename_wikilink_target(old_text, new_name);
             if new_text != old_text {
                 file_edits.push((wl.byte_range.clone(), new_text));

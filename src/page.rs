@@ -82,10 +82,14 @@ pub struct InternalLinkOccurrence {
     pub target: InternalLinkTarget,
     pub fragment: Option<LinkFragment>,
     pub display_text: String,
+    /// The link as written, decoded from YAML escaping in frontmatter.
+    pub markup: String,
     pub byte_range: Range<usize>,
     pub destination_range: Option<Range<usize>>,
     pub reference_label: Option<String>,
     pub embed: bool,
+    /// Written inside a frontmatter string value rather than the body.
+    pub in_frontmatter: bool,
 }
 
 /// A parsed wikilink occurrence with its source location.
@@ -93,6 +97,8 @@ pub struct InternalLinkOccurrence {
 pub struct WikilinkOccurrence {
     pub page: PageId,
     pub fragment: Option<LinkFragment>,
+    /// The link as written, decoded from YAML escaping in frontmatter.
+    pub markup: String,
     pub byte_range: Range<usize>,
 }
 

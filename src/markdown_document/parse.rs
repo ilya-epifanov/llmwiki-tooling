@@ -3,6 +3,7 @@ use std::ops::Range;
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::{ClassifiedRange, MarkdownLinkDestination, MarkdownReferenceDefinition, RangeKind};
+use crate::frontmatter;
 use crate::markdown_links;
 use crate::page::{
     BlockId, Heading, InternalLinkOccurrence, InternalLinkTarget, LinkFragment, LinkStyle, PageId,
@@ -186,6 +187,7 @@ pub(super) fn extract_wikilinks(source: &str) -> Vec<WikilinkOccurrence> {
             InternalLinkTarget::PageName(page) => Some(WikilinkOccurrence {
                 page,
                 fragment: link.fragment,
+                markup: link.markup,
                 byte_range: link.byte_range,
             }),
             InternalLinkTarget::Path(_) => None,
@@ -193,8 +195,19 @@ pub(super) fn extract_wikilinks(source: &str) -> Vec<WikilinkOccurrence> {
         .collect()
 }
 
-/// Extract Obsidian and Markdown internal links into one syntax-neutral view.
+/// Extract Obsidian and Markdown internal links into one syntax-neutral view,
+/// from the body and from frontmatter string values.
 pub(super) fn extract_internal_links(source: &str) -> Vec<InternalLinkOccurrence> {
+    with_frontmatter_values(source, extract_body_internal_links, |link, map| {
+        map(&mut link.byte_range);
+        if let Some(range) = &mut link.destination_range {
+            map(range);
+        }
+        link.in_frontmatter = true;
+    })
+}
+
+fn extract_body_internal_links(source: &str) -> Vec<InternalLinkOccurrence> {
     Parser::new_ext(source, parser_options())
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
@@ -275,6 +288,7 @@ fn internal_link(
         target,
         fragment,
         display_text: link_text(markup, style),
+        markup: markup.to_owned(),
         byte_range: range,
         destination_range,
         reference_label: matches!(
@@ -283,7 +297,31 @@ fn internal_link(
         )
         .then(|| reference_id.to_owned()),
         embed,
+        in_frontmatter: false,
     })
+}
+
+/// Apply `extract` to the body and to each decoded frontmatter string value,
+/// calling `to_source` to map value-local ranges to source ranges. Values that
+/// do not decode byte by byte from their source text, such as quoted values
+/// folded over several lines, are not scanned.
+fn with_frontmatter_values<T>(
+    source: &str,
+    extract: impl Fn(&str) -> Vec<T>,
+    to_source: impl Fn(&mut T, &dyn Fn(&mut Range<usize>)),
+) -> Vec<T> {
+    let mut items = extract(source);
+    for value in frontmatter::scalar_spans(source) {
+        let Some(offsets) = value.source_offsets(source) else {
+            continue;
+        };
+        let map = |range: &mut Range<usize>| *range = offsets[range.start]..offsets[range.end];
+        items.extend(extract(&value.value).into_iter().map(|mut item| {
+            to_source(&mut item, &map);
+            item
+        }));
+    }
+    items
 }
 
 fn split_fragment(destination: &str) -> (&str, Option<LinkFragment>) {
@@ -337,8 +375,15 @@ fn link_text(markup: &str, style: LinkStyle) -> String {
     markup.to_owned()
 }
 
-/// Extract standard Markdown link destinations from the source.
+/// Extract standard Markdown link destinations from the body and from
+/// frontmatter string values.
 pub(super) fn extract_markdown_links(source: &str) -> Vec<MarkdownLinkDestination> {
+    with_frontmatter_values(source, extract_body_markdown_links, |link, map| {
+        map(&mut link.byte_range);
+    })
+}
+
+fn extract_body_markdown_links(source: &str) -> Vec<MarkdownLinkDestination> {
     let mut links = Vec::new();
 
     for (event, range) in Parser::new_ext(source, parser_options()).into_offset_iter() {

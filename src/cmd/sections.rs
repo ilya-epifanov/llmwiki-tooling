@@ -47,7 +47,7 @@ pub fn rename(
             if let Some(crate::page::WikilinkFragment::Heading(ref heading)) = wl.fragment
                 && heading.as_str().eq_ignore_ascii_case(old_name)
             {
-                let wl_src = &source[wl.byte_range.clone()];
+                let wl_src = wl.markup.as_str();
                 let new_wl = wl_src.replace(heading.as_str(), new_name);
                 if new_wl != wl_src {
                     file_edits.push((wl.byte_range.clone(), new_wl));

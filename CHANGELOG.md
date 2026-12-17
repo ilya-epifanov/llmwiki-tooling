@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `conflicting_definitions` lint check (error by default): a reference definition whose label is one page's name or alias but points at another page
 - `unused_definitions` lint check (warning by default): a reference definition no link or image uses
 
+- links in frontmatter string values are first-class: lint checks them, they count as inbound links, and `rename`, `move`, `sections rename` and `links format` rewrite them with YAML escaping (`links format` keeps them inline)
+
 ### Changed
 
 - `linking.exclude` filters individual page names and aliases; an excluded name no longer stops a page's aliases from auto-linking

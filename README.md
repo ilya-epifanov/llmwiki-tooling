@@ -85,6 +85,8 @@ llmwiki-tool links orphans     # Find pages with no inbound internal links
 
 Bare mentions match a page's filename stem or any of its `aliases:` frontmatter entries, ignoring ASCII case. A page named `named-environment.md` with `aliases: [named environment]` matches the prose "Named environment". `links fix` keeps the matched text as the link text, for example `[Named environment](concepts/named-environment.md)` or `[[named-environment|Named environment]]`.
 
+A name split by a soft line break, as in `named\nenvironment`, still matches, also inside lists and blockquotes. `links fix` joins the two lines into one, since an Obsidian link cannot span lines; the line may then need rewrapping. A hard line break, emphasis or a link boundary inside the name stops the match.
+
 ### Rename
 
 ```bash

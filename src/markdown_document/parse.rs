@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use super::{ClassifiedRange, MarkdownReferenceDefinition, RangeKind, TextRegion};
+use super::{MarkdownReferenceDefinition, RegionKind, TextRegion, TextRun};
 use crate::markdown_links;
 use crate::page::{
     BlockId, Heading, InternalLinkOccurrence, InternalLinkTarget, LinkFragment, LinkStyle, PageId,
@@ -16,148 +16,130 @@ fn parser_options() -> Options {
         | Options::ENABLE_HEADING_ATTRIBUTES
 }
 
-/// Classify every emitted byte range in the source by structural role.
-///
-/// Ranges tagged `Prose` are suitable for bare mention scanning.
-/// Non-prose ranges (headings, code, frontmatter, wikilinks, etc.) must be left untouched.
-pub(super) fn classify_ranges(source: &str) -> Vec<ClassifiedRange> {
-    let parser = Parser::new_ext(source, parser_options());
-    let offset_iter = parser.into_offset_iter();
+/// Where text events currently land.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextContext {
+    Region(RegionKind),
+    /// Image alt text and Obsidian embeds: not part of any region.
+    Skipped,
+}
 
-    let mut ranges = Vec::new();
-    // Stack tracks the current container context.
-    // When inside a heading/code/frontmatter container, text events are non-prose.
-    let mut context_stack: Vec<RangeKind> = Vec::new();
+/// Builds text runs from parser events; see [`TextRun`].
+struct RunBuilder<'a> {
+    source: &'a str,
+    runs: Vec<TextRun>,
+    open: Option<TextRun>,
+    /// A soft break was seen since the open run's last text.
+    soft_break: bool,
+}
 
-    for (event, range) in offset_iter {
-        match event {
-            Event::Start(Tag::MetadataBlock(_)) => {
-                context_stack.push(RangeKind::Frontmatter);
+impl<'a> RunBuilder<'a> {
+    fn text(&mut self, kind: RegionKind, range: Range<usize>) {
+        let text = &self.source[range.clone()];
+        match &mut self.open {
+            Some(run) if run.kind == kind => {
+                let separator = if std::mem::take(&mut self.soft_break) {
+                    " "
+                } else {
+                    ""
+                };
+                run.push(separator, text, range);
             }
-            Event::End(TagEnd::MetadataBlock(_)) => {
-                context_stack.pop();
-                ranges.push(ClassifiedRange {
-                    kind: RangeKind::Frontmatter,
-                    byte_range: range,
-                });
+            _ => {
+                self.close();
+                self.open = Some(TextRun::new(kind, text, range));
             }
-
-            Event::Start(Tag::Heading { .. }) => {
-                context_stack.push(RangeKind::Heading);
-            }
-            Event::End(TagEnd::Heading(_)) => {
-                context_stack.pop();
-            }
-
-            Event::Start(Tag::CodeBlock(_)) => {
-                context_stack.push(RangeKind::CodeBlock);
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                context_stack.pop();
-            }
-
-            Event::Start(Tag::HtmlBlock) => {
-                context_stack.push(RangeKind::HtmlBlock);
-            }
-            Event::End(TagEnd::HtmlBlock) => {
-                context_stack.pop();
-            }
-
-            // Wikilinks: Link with WikiLink link type
-            Event::Start(Tag::Link {
-                link_type: LinkType::WikiLink { .. },
-                ..
-            }) => {
-                ranges.push(ClassifiedRange {
-                    kind: RangeKind::Wikilink,
-                    byte_range: range,
-                });
-                context_stack.push(RangeKind::Wikilink);
-            }
-            Event::End(TagEnd::Link) if context_stack.last() == Some(&RangeKind::Wikilink) => {
-                context_stack.pop();
-            }
-
-            // Embed wikilinks: Image with WikiLink link type
-            Event::Start(Tag::Image {
-                link_type: LinkType::WikiLink { .. },
-                ..
-            }) => {
-                ranges.push(ClassifiedRange {
-                    kind: RangeKind::Embed,
-                    byte_range: range,
-                });
-                context_stack.push(RangeKind::Embed);
-            }
-            Event::End(TagEnd::Image) if context_stack.last() == Some(&RangeKind::Embed) => {
-                context_stack.pop();
-            }
-
-            // Autolinks / email links
-            Event::Start(Tag::Link {
-                link_type: LinkType::Autolink | LinkType::Email,
-                ..
-            }) => {
-                ranges.push(ClassifiedRange {
-                    kind: RangeKind::Url,
-                    byte_range: range,
-                });
-                context_stack.push(RangeKind::Url);
-            }
-            Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. }) => {
-                ranges.push(ClassifiedRange {
-                    kind: RangeKind::Url,
-                    byte_range: range,
-                });
-                context_stack.push(RangeKind::Url);
-            }
-            Event::End(TagEnd::Link) if context_stack.last() == Some(&RangeKind::Url) => {
-                context_stack.pop();
-            }
-            Event::End(TagEnd::Image) if context_stack.last() == Some(&RangeKind::Url) => {
-                context_stack.pop();
-            }
-
-            // Inline code
-            Event::Code(_) => {
-                ranges.push(ClassifiedRange {
-                    kind: RangeKind::InlineCode,
-                    byte_range: range,
-                });
-            }
-
-            // Inline HTML
-            Event::InlineHtml(_) => {
-                ranges.push(ClassifiedRange {
-                    kind: RangeKind::HtmlInline,
-                    byte_range: range,
-                });
-            }
-
-            // Text events: classify based on current context.
-            // Skip recording text inside wikilinks/embeds/urls — the parent Start
-            // event already covers the full range.
-            Event::Text(_) => {
-                let kind = context_stack.last().copied().unwrap_or(RangeKind::Prose);
-                match kind {
-                    RangeKind::Wikilink | RangeKind::Embed | RangeKind::Url => {}
-                    _ => {
-                        ranges.push(ClassifiedRange {
-                            kind,
-                            byte_range: range,
-                        });
-                    }
-                }
-            }
-
-            // All other events (paragraph start/end, list items, emphasis, etc.)
-            // don't produce classified ranges themselves — their text children do.
-            _ => {}
         }
     }
 
-    ranges.sort_by_key(|r| r.byte_range.start);
-    ranges
+    fn soft_break(&mut self) {
+        self.soft_break = self.open.is_some();
+    }
+
+    fn close(&mut self) {
+        self.soft_break = false;
+        self.runs.extend(self.open.take());
+    }
+
+    /// A standalone run, such as a code span.
+    fn single(&mut self, kind: RegionKind, range: Range<usize>) {
+        self.close();
+        if !range.is_empty() {
+            self.runs
+                .push(TextRun::new(kind, &self.source[range.clone()], range));
+        }
+    }
+}
+
+/// The source's text runs in source order.
+pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
+    let mut builder = RunBuilder {
+        source,
+        runs: Vec::new(),
+        open: None,
+        soft_break: false,
+    };
+    // Innermost context wins; the default is prose.
+    let mut contexts: Vec<TextContext> = Vec::new();
+    let context = |contexts: &[TextContext]| {
+        contexts
+            .last()
+            .copied()
+            .unwrap_or(TextContext::Region(RegionKind::Prose))
+    };
+
+    for (event, range) in Parser::new_ext(source, parser_options()).into_offset_iter() {
+        match event {
+            Event::Text(_) | Event::Html(_) => match context(&contexts) {
+                TextContext::Region(kind) => builder.text(kind, range),
+                TextContext::Skipped => {}
+            },
+            Event::SoftBreak => builder.soft_break(),
+            Event::Code(_) => {
+                builder.single(RegionKind::InlineCode, code_span_content(source, range))
+            }
+            Event::InlineHtml(_) => builder.single(RegionKind::Html, range),
+            Event::Start(tag) => {
+                builder.close();
+                let pushed = match tag {
+                    Tag::MetadataBlock(_) => Some(TextContext::Region(RegionKind::Frontmatter)),
+                    Tag::Heading { .. } => Some(TextContext::Region(RegionKind::Heading)),
+                    Tag::CodeBlock(_) => Some(TextContext::Region(RegionKind::CodeBlock)),
+                    Tag::HtmlBlock => Some(TextContext::Region(RegionKind::Html)),
+                    Tag::Link { .. } => Some(TextContext::Region(RegionKind::LinkText)),
+                    Tag::Image { .. } => Some(TextContext::Skipped),
+                    _ => None,
+                };
+                contexts.extend(pushed);
+            }
+            Event::End(tag) => {
+                builder.close();
+                if matches!(
+                    tag,
+                    TagEnd::MetadataBlock(_)
+                        | TagEnd::Heading(_)
+                        | TagEnd::CodeBlock
+                        | TagEnd::HtmlBlock
+                        | TagEnd::Link
+                        | TagEnd::Image
+                ) {
+                    contexts.pop();
+                }
+            }
+            _ => builder.close(),
+        }
+    }
+    builder.close();
+    builder.runs
+}
+
+/// The content of the code span at `range`, without its backtick fences.
+fn code_span_content(source: &str, range: Range<usize>) -> Range<usize> {
+    let span = &source[range.clone()];
+    let fence = span.len() - span.trim_start_matches('`').len();
+    let start = (range.start + fence).min(range.end);
+    let end = range.end.saturating_sub(fence).max(start);
+    start..end
 }
 
 /// Source spans of shortcut (`[text]`) and collapsed (`[text][]`) references
@@ -549,81 +531,89 @@ mod tests {
     use super::*;
     use crate::text_span::TextSpan;
 
-    #[test]
-    fn classifies_frontmatter_as_non_prose() {
-        let source = "---\ntitle: Test\ntags: [a]\n---\n\nSome prose here.";
-        let ranges = classify_ranges(source);
-        let fm_ranges: Vec<_> = ranges
-            .iter()
-            .filter(|r| r.kind == RangeKind::Frontmatter)
-            .collect();
-        assert!(!fm_ranges.is_empty(), "should have frontmatter ranges");
+    /// Each run as `(kind, text, source text it covers)`.
+    fn runs(source: &str) -> Vec<(RegionKind, String, String)> {
+        extract_text_runs(source)
+            .into_iter()
+            .map(|run| {
+                let covered = source[run.source_range(0..run.text().len())].to_owned();
+                (run.kind, run.text().to_owned(), covered)
+            })
+            .collect()
+    }
 
-        let prose_ranges: Vec<_> = ranges
-            .iter()
-            .filter(|r| r.kind == RangeKind::Prose)
-            .collect();
-        assert!(!prose_ranges.is_empty(), "should have prose ranges");
-        // Prose should contain "Some prose here."
-        for pr in &prose_ranges {
-            let text = &source[pr.byte_range.clone()];
-            if text.contains("Some prose") {
-                return;
-            }
-        }
-        panic!("prose range should contain 'Some prose here.'");
+    fn run(kind: RegionKind, text: &str, covered: &str) -> (RegionKind, String, String) {
+        (kind, text.to_owned(), covered.to_owned())
     }
 
     #[test]
-    fn classifies_wikilinks() {
-        let source = "Text with [[GRPO]] and more.";
-        let ranges = classify_ranges(source);
-        let wl_ranges: Vec<_> = ranges
-            .iter()
-            .filter(|r| r.kind == RangeKind::Wikilink)
-            .collect();
-        assert_eq!(wl_ranges.len(), 1);
+    fn prose_joins_across_soft_breaks_in_any_container() {
+        assert_eq!(
+            runs("Named\nenvironment here.\n\n> quoted\n> line\n\n- item\n  continued\n"),
+            [
+                run(
+                    RegionKind::Prose,
+                    "Named environment here.",
+                    "Named\nenvironment here."
+                ),
+                run(RegionKind::Prose, "quoted line", "quoted\n> line"),
+                run(RegionKind::Prose, "item continued", "item\n  continued"),
+            ]
+        );
     }
 
     #[test]
-    fn classifies_headings_as_non_prose() {
-        let source = "# My Heading\n\nParagraph text.";
-        let ranges = classify_ranges(source);
-        let heading_ranges: Vec<_> = ranges
-            .iter()
-            .filter(|r| r.kind == RangeKind::Heading)
-            .collect();
-        assert!(!heading_ranges.is_empty());
-        for hr in &heading_ranges {
-            let text = &source[hr.byte_range.clone()];
-            assert!(
-                text.contains("My Heading"),
-                "heading range should contain heading text, got: {text:?}"
-            );
-        }
+    fn emphasis_links_code_and_hard_breaks_end_prose_runs() {
+        use RegionKind::*;
+        assert_eq!(
+            runs("a *b* [c](x.md) [[D|d]] `e` f  \ng\n"),
+            [
+                run(Prose, "a ", "a "),
+                run(Prose, "b", "b"),
+                run(Prose, " ", " "),
+                run(LinkText, "c", "c"),
+                run(Prose, " ", " "),
+                run(LinkText, "d", "d"),
+                run(Prose, " ", " "),
+                run(InlineCode, "e", "e"),
+                run(Prose, " f", " f"),
+                run(Prose, "g", "g"),
+            ]
+        );
     }
 
     #[test]
-    fn classifies_code_blocks() {
-        let source = "Text before\n\n```rust\nlet x = 1;\n```\n\nText after";
-        let ranges = classify_ranges(source);
-        let code_ranges: Vec<_> = ranges
-            .iter()
-            .filter(|r| r.kind == RangeKind::CodeBlock)
-            .collect();
-        assert!(!code_ranges.is_empty());
+    fn code_blocks_are_one_run_whatever_their_fence() {
+        use RegionKind::*;
+        let source = "~~~\nx = 1\ny = 2\n~~~\n\n    indented\n    code\n\n- item\n\n  ```\n  listed\n  ```\n";
+        let code = runs(source)
+            .into_iter()
+            .filter(|(kind, ..)| *kind == CodeBlock)
+            .map(|(_, text, _)| text)
+            .collect::<Vec<_>>();
+        assert_eq!(code, ["x = 1\ny = 2\n", "indented\ncode\n", "listed\n"]);
     }
 
     #[test]
-    fn classifies_inline_code() {
-        let source = "Use `GRPO` here.";
-        let ranges = classify_ranges(source);
-        let code_ranges: Vec<_> = ranges
-            .iter()
-            .filter(|r| r.kind == RangeKind::InlineCode)
-            .collect();
-        assert_eq!(code_ranges.len(), 1);
-        assert_eq!(&source[code_ranges[0].byte_range.clone()], "`GRPO`");
+    fn classifies_headings_frontmatter_html_and_skips_image_alt() {
+        use RegionKind::*;
+        let kinds =
+            runs("---\ntitle: T\n---\n# Head\n\n<div>\nblock\n</div>\n\n![alt](i.png) <b>x</b>\n")
+                .into_iter()
+                .map(|(kind, text, _)| (kind, text))
+                .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                (Frontmatter, "title: T\n".to_owned()),
+                (Heading, "Head".to_owned()),
+                (Html, "<div>\nblock\n</div>\n".to_owned()),
+                (Prose, " ".to_owned()),
+                (Html, "<b>".to_owned()),
+                (Prose, "x".to_owned()),
+                (Html, "</b>".to_owned()),
+            ]
+        );
     }
 
     fn body_links(source: &str) -> Vec<InternalLinkOccurrence> {

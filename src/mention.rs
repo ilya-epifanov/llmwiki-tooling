@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 
-use crate::markdown_document::{ClassifiedRange, RangeKind};
+use crate::markdown_document::{MarkdownDocument, RegionKind};
 use crate::page::PageId;
 
 /// A phrase that auto-links to a page: its filename stem or one of its `aliases:`.
@@ -17,15 +17,13 @@ pub struct AutolinkTerm {
 pub struct BareMention {
     /// Page the matched phrase links to.
     pub page: PageId,
+    /// The matched prose, with a soft line break read as one space.
+    pub text: String,
+    /// Source the mention covers, including any line break inside it.
     pub byte_range: Range<usize>,
 }
 
 impl BareMention {
-    /// The matched prose, exactly as written in `source`.
-    pub fn text<'a>(&self, source: &'a str) -> &'a str {
-        &source[self.byte_range.clone()]
-    }
-
     /// Source range a link for this mention replaces. This is the mention
     /// itself, or the whole `[mention]` / `[mention][]` when the author already
     /// bracketed it as a reference that has no definition.
@@ -62,31 +60,30 @@ impl AutolinkMatcher {
         }
     }
 
-    /// Find all bare mentions in a page's prose ranges.
+    /// Find all bare mentions in a document's prose. A mention may span a
+    /// soft line break.
     pub fn find_bare_mentions(
         &self,
-        source: &str,
-        classified_ranges: &[ClassifiedRange],
+        document: &MarkdownDocument,
         self_page: &PageId,
     ) -> Vec<BareMention> {
+        let source = document.source();
         let mut mentions = Vec::new();
 
-        for cr in classified_ranges {
-            if cr.kind != RangeKind::Prose {
+        for run in document.text_runs() {
+            if run.kind != RegionKind::Prose {
                 continue;
             }
 
-            let slice = &source[cr.byte_range.clone()];
-
-            for mat in self.automaton.find_iter(slice) {
+            for mat in self.automaton.find_iter(run.text()) {
                 let page = &self.pages[mat.pattern().as_usize()];
 
                 if page == self_page {
                     continue;
                 }
 
-                let abs_start = cr.byte_range.start + mat.start();
-                let abs_end = cr.byte_range.start + mat.end();
+                let byte_range = run.source_range(mat.range());
+                let (abs_start, abs_end) = (byte_range.start, byte_range.end);
 
                 // Word boundary checks use byte indexing on ASCII-only characters.
                 // Safe because aho-corasick returns byte-aligned positions and we
@@ -119,7 +116,8 @@ impl AutolinkMatcher {
 
                 mentions.push(BareMention {
                     page: page.clone(),
-                    byte_range: abs_start..abs_end,
+                    text: run.text()[mat.range()].to_owned(),
+                    byte_range,
                 });
             }
         }
@@ -149,19 +147,18 @@ mod tests {
         )
     }
 
-    fn prose_range(start: usize, end: usize) -> ClassifiedRange {
-        ClassifiedRange {
-            kind: RangeKind::Prose,
-            byte_range: start..end,
-        }
+    fn mentions(matcher: &AutolinkMatcher, source: &str, self_page: &str) -> Vec<BareMention> {
+        matcher.find_bare_mentions(
+            &MarkdownDocument::new(source.to_owned()),
+            &PageId::from(self_page),
+        )
     }
 
     #[test]
     fn finds_bare_mention() {
         let source = "Use GRPO for training.";
         let matcher = make_matcher(&["GRPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert_eq!(mentions.len(), 1);
         assert_eq!(mentions[0].page.as_str(), "grpo");
     }
@@ -170,8 +167,7 @@ mod tests {
     fn skips_self_page() {
         let source = "GRPO is great.";
         let matcher = make_matcher(&["GRPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("GRPO"));
+        let mentions = mentions(&matcher, source, "GRPO");
         assert!(mentions.is_empty());
     }
 
@@ -179,8 +175,7 @@ mod tests {
     fn skips_compound_terms_suffix() {
         let source = "GRPO-based approach";
         let matcher = make_matcher(&["GRPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert!(mentions.is_empty());
     }
 
@@ -188,8 +183,7 @@ mod tests {
     fn skips_compound_terms_prefix() {
         let source = "SA-SFT and Mix-CPT are methods";
         let matcher = make_matcher(&["SFT", "CPT"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert!(mentions.is_empty());
     }
 
@@ -197,8 +191,7 @@ mod tests {
     fn skips_word_boundary_violations() {
         let source = "xGRPO and GRPOx";
         let matcher = make_matcher(&["GRPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert!(mentions.is_empty());
     }
 
@@ -206,29 +199,39 @@ mod tests {
     fn finds_multiple_concepts() {
         let source = "DPO and GRPO are methods.";
         let matcher = make_matcher(&["DPO", "GRPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert_eq!(mentions.len(), 2);
     }
 
     #[test]
-    fn skips_non_prose_ranges() {
-        let source = "GRPO in heading";
-        let ranges = vec![ClassifiedRange {
-            kind: RangeKind::Heading,
-            byte_range: 0..source.len(),
-        }];
+    fn skips_headings_code_and_links() {
+        let source = "# GRPO\n\n`GRPO` and [GRPO](x.md) and [[GRPO]]\n\n    GRPO\n";
         let matcher = make_matcher(&["GRPO"]);
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
-        assert!(mentions.is_empty());
+        assert!(mentions(&matcher, source, "other").is_empty());
+    }
+
+    #[test]
+    fn matches_a_name_split_by_a_soft_line_break() {
+        let source = "> We use a named\n> env here.\n";
+        let matcher = make_alias_matcher(&[("named env", "named-environment")]);
+        let found = mentions(&matcher, source, "other");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "named env");
+        assert_eq!(&source[found[0].byte_range.clone()], "named\n> env");
+    }
+
+    #[test]
+    fn does_not_match_across_a_hard_break_or_emphasis() {
+        let matcher = make_alias_matcher(&[("named env", "named-environment")]);
+        assert!(mentions(&matcher, "named  \nenv\n", "other").is_empty());
+        assert!(mentions(&matcher, "named *env*\n", "other").is_empty());
     }
 
     #[test]
     fn allows_concept_followed_by_punctuation() {
         let source = "Use GRPO, DPO.";
         let matcher = make_matcher(&["GRPO", "DPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert_eq!(mentions.len(), 2);
     }
 
@@ -236,8 +239,7 @@ mod tests {
     fn case_insensitive_matching() {
         let source = "Use grpo for training.";
         let matcher = make_matcher(&["GRPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert_eq!(mentions.len(), 1);
     }
 
@@ -245,20 +247,17 @@ mod tests {
     fn alias_mention_targets_its_page() {
         let source = "Each named env is isolated.";
         let matcher = make_alias_matcher(&[("named env", "named-environment")]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
+        let mentions = mentions(&matcher, source, "other");
         assert_eq!(mentions.len(), 1);
         assert_eq!(mentions[0].page.as_str(), "named-environment");
-        assert_eq!(mentions[0].text(source), "named env");
+        assert_eq!(mentions[0].text, "named env");
     }
 
     #[test]
     fn skips_alias_mention_on_its_own_page() {
         let source = "A named env is isolated.";
         let matcher = make_alias_matcher(&[("named env", "named-environment")]);
-        let ranges = vec![prose_range(0, source.len())];
-        let mentions =
-            matcher.find_bare_mentions(source, &ranges, &PageId::from("named-environment"));
+        let mentions = mentions(&matcher, source, "named-environment");
         assert!(mentions.is_empty());
     }
 
@@ -266,12 +265,12 @@ mod tests {
     fn link_range_covers_unresolved_brackets() {
         let source = "A [GRPO] and [GRPO][] and [GRPO run] and GRPO.";
         let matcher = make_matcher(&["GRPO"]);
-        let ranges = vec![prose_range(0, source.len())];
-        let unresolved = [2..8, 13..21, 26..36];
+        let document = MarkdownDocument::new(source.to_owned());
+        let unresolved = document.unresolved_references();
         let replaced = matcher
-            .find_bare_mentions(source, &ranges, &PageId::from("other"))
+            .find_bare_mentions(&document, &PageId::from("other"))
             .iter()
-            .map(|mention| &source[mention.link_range(source, &unresolved)])
+            .map(|mention| &source[mention.link_range(source, unresolved)])
             .collect::<Vec<_>>();
         assert_eq!(replaced, ["[GRPO]", "[GRPO][]", "GRPO", "GRPO"]);
     }

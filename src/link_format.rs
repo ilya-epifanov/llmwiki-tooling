@@ -203,7 +203,7 @@ pub(crate) fn format_mentions(
                 ),
                 // The matched prose stays as the link text; it may differ from
                 // the page name in case or be an alias.
-                mention.text(source).to_owned(),
+                mention.text.clone(),
                 &mention.page,
                 wiki.get(&mention.page)
                     .expect("autolink candidate remains a managed page"),

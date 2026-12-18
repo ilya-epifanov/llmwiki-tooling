@@ -44,36 +44,98 @@ pub struct Location {
     pub col: usize,
 }
 
-/// Classification of a byte range within a markdown source.
+/// The kind of a region of a Markdown file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RangeKind {
-    /// Regular text where bare mentions should be detected.
+pub enum RegionKind {
+    /// Paragraph, list, table and blockquote text outside links and code.
     Prose,
-    /// Heading content — bare mentions should not be linked here.
     Heading,
-    /// YAML frontmatter block.
-    Frontmatter,
-    /// Fenced or indented code block.
-    CodeBlock,
-    /// Inline code span.
+    /// The content of a code span, without its backticks.
     InlineCode,
-    /// An existing wikilink `[[...]]`.
-    Wikilink,
-    /// An embed `![[...]]`.
-    Embed,
-    /// An autolink or URL.
-    Url,
-    /// Raw HTML block.
-    HtmlBlock,
-    /// HTML inline tag.
-    HtmlInline,
+    /// A fenced or indented code block's content.
+    CodeBlock,
+    /// An HTML block or inline HTML tag.
+    Html,
+    /// The text of a link, including an Obsidian link's display text.
+    LinkText,
+    Frontmatter,
 }
 
-/// A byte range within the source classified by its structural role.
-#[derive(Debug, Clone)]
-pub struct ClassifiedRange {
-    pub kind: RangeKind,
-    pub byte_range: Range<usize>,
+/// Text of one kind, read as one piece: inline text of a block is joined
+/// across soft line breaks, which read as one space; a code block or HTML
+/// block is one run. Emphasis, links, code spans and hard breaks end a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextRun {
+    pub kind: RegionKind,
+    text: String,
+    pieces: Vec<RunPiece>,
+}
+
+/// A source range copied verbatim into a run's text at `text_start`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunPiece {
+    text_start: usize,
+    source: Range<usize>,
+}
+
+impl TextRun {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Source range of a range of the run's text. A range that spans a soft
+    /// break also covers the line break and any indentation or `>` markers.
+    pub fn source_range(&self, range: Range<usize>) -> Range<usize> {
+        let start_piece = self
+            .pieces
+            .iter()
+            .rfind(|piece| piece.text_start <= range.start)
+            .expect("a run's first piece starts at 0");
+        let start = match range.start - start_piece.text_start {
+            offset if offset < start_piece.source.len() => start_piece.source.start + offset,
+            // In a separator: the next piece starts the range.
+            _ => self
+                .pieces
+                .iter()
+                .find(|piece| piece.text_start > range.start)
+                .map_or(start_piece.source.end, |piece| piece.source.start),
+        };
+        let end_piece = self
+            .pieces
+            .iter()
+            .rfind(|piece| piece.text_start < range.end)
+            .unwrap_or(start_piece);
+        let end =
+            end_piece.source.start + (range.end - end_piece.text_start).min(end_piece.source.len());
+        start..end.max(start)
+    }
+
+    fn new(kind: RegionKind, source_text: &str, source: Range<usize>) -> Self {
+        Self {
+            kind,
+            text: source_text.to_owned(),
+            pieces: vec![RunPiece {
+                text_start: 0,
+                source,
+            }],
+        }
+    }
+
+    /// Append `source_text`, found at `source`, after `separator`. A piece
+    /// that continues the last one directly extends it.
+    fn push(&mut self, separator: &str, source_text: &str, source: Range<usize>) {
+        let last = self.pieces.last_mut().expect("a run has a piece");
+        if separator.is_empty() && last.source.end == source.start {
+            last.source.end = source.end;
+        } else {
+            self.text.push_str(separator);
+            self.pieces.push(RunPiece {
+                text_start: self.text.len(),
+                source: source.clone(),
+            });
+        }
+        self.text.push_str(source_text);
+    }
 }
 
 /// A CommonMark link reference definition and its complete source range.
@@ -95,7 +157,7 @@ pub struct MarkdownDocument {
     internal_links: OnceCell<Vec<InternalLinkOccurrence>>,
     reference_definitions: OnceCell<Vec<MarkdownReferenceDefinition>>,
     reference_uses: OnceCell<Vec<String>>,
-    classified_ranges: OnceCell<Vec<ClassifiedRange>>,
+    text_runs: OnceCell<Vec<TextRun>>,
     unresolved_references: OnceCell<Vec<Range<usize>>>,
     block_ids: OnceCell<Vec<BlockId>>,
     line_starts: OnceCell<Vec<usize>>,
@@ -111,7 +173,7 @@ impl MarkdownDocument {
             internal_links: OnceCell::new(),
             reference_definitions: OnceCell::new(),
             reference_uses: OnceCell::new(),
-            classified_ranges: OnceCell::new(),
+            text_runs: OnceCell::new(),
             unresolved_references: OnceCell::new(),
             block_ids: OnceCell::new(),
             line_starts: OnceCell::new(),
@@ -293,9 +355,10 @@ impl MarkdownDocument {
             .get_or_init(|| parse::extract_unresolved_references(&self.source))
     }
 
-    pub fn classified_ranges(&self) -> &[ClassifiedRange] {
-        self.classified_ranges
-            .get_or_init(|| parse::classify_ranges(&self.source))
+    /// The file's text runs in source order.
+    pub fn text_runs(&self) -> &[TextRun] {
+        self.text_runs
+            .get_or_init(|| parse::extract_text_runs(&self.source))
     }
 
     pub fn block_ids(&self) -> &[BlockId] {

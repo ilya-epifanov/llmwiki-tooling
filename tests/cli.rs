@@ -1368,3 +1368,46 @@ fn page_argument_errors_repeat_the_input_and_say_what_is_expected() {
         assert_eq!(text(&output.stderr), expected, "{args:?}");
     }
 }
+
+#[test]
+fn links_fix_joins_a_mention_split_by_a_line_break_in_either_style() {
+    for (style, expected) in [
+        (
+            "obsidian",
+            "> We train in a [[named-environment|named environment]] here.\n",
+        ),
+        (
+            "markdown",
+            "> We train in a [named environment](concepts/named-environment.md) here.\n",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write_alias_fixture(
+            dir.path(),
+            &format!(
+                "index = \"\"\n\n[linking]\nlink_style = \"{style}\"\n\n[[directories]]\npath = \"concepts\"\n"
+            ),
+            "named environment",
+        );
+        std::fs::write(
+            dir.path().join("overview.md"),
+            "> We train in a named\n> environment here.\n",
+        )
+        .unwrap();
+
+        let check = run(dir.path(), &["links", "check"]);
+        assert_eq!(
+            text(&check.stdout),
+            "overview.md:1:17: error[bare-mention]: \"named environment\" should link to named-environment\n",
+            "{style}"
+        );
+
+        let fix = run(dir.path(), &["links", "fix", "--write"]);
+        assert!(fix.status.success(), "{}", text(&fix.stderr));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("overview.md")).unwrap(),
+            expected,
+            "{style}"
+        );
+    }
+}

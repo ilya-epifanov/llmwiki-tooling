@@ -163,6 +163,7 @@ pub struct ChecksConfig {
     pub index_coverage: Severity,
     pub conflicting_definitions: Severity,
     pub unused_definitions: Severity,
+    pub bare_mentions: Severity,
 }
 
 /// Frontmatter predicate that restricts a rule to matching pages.
@@ -366,6 +367,8 @@ struct RawChecksConfig {
     conflicting_definitions: Option<Severity>,
     #[serde(default)]
     unused_definitions: Option<Severity>,
+    #[serde(default)]
+    bare_mentions: Option<Severity>,
 }
 
 #[derive(Deserialize)]
@@ -506,6 +509,7 @@ impl WikiConfig {
                 index_coverage: Severity::Error,
                 conflicting_definitions: Severity::Error,
                 unused_definitions: Severity::Warn,
+                bare_mentions: Severity::Warn,
             },
             rules: Vec::new(),
         }
@@ -586,6 +590,7 @@ impl WikiConfig {
                 .conflicting_definitions
                 .unwrap_or(Severity::Error),
             unused_definitions: raw.checks.unused_definitions.unwrap_or(Severity::Warn),
+            bare_mentions: raw.checks.bare_mentions.unwrap_or(Severity::Warn),
         };
 
         let mut rules = Vec::new();
@@ -942,6 +947,7 @@ severity = "warn"
                 index_coverage: Severity::Error,
                 conflicting_definitions: Severity::Error,
                 unused_definitions: Severity::Warn,
+                bare_mentions: Severity::Warn,
             },
             rules: Vec::new(),
         };

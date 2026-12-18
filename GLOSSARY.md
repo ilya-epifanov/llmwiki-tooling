@@ -10,4 +10,10 @@
 
 **Retarget**: change which page or heading a link's destination points at, keeping its style, display text and fragment kind.
 
-**Finding**: one problem a lint check reports about one file.
+**Finding**: one problem a check reports, about one file and optionally one place in it. _Avoid_: issue, violation.
+
+**Bare mention**: plain text naming a **page** or **alias** that is not an **internal link**.
+
+**Rule scope**: the **pages** a rule applies to, chosen by directories, a frontmatter predicate, or both. _Avoid_: target, selection.
+
+**Region**: a part of a Markdown file of one kind, such as prose, heading, inline code, code block, HTML, link text, link **destination**, or frontmatter.

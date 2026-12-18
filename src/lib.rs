@@ -1,3 +1,4 @@
+mod check;
 mod cmd;
 mod config;
 mod edit_plan;
@@ -208,6 +209,10 @@ fn resolve_root(cli_root: Option<PathBuf>) -> Result<WikiRoot, WikiError> {
     }
 }
 
+/// Exit code of a command that reported findings; 1 means the tool failed.
+/// See docs/adr/0002-findings-output-contract.md.
+const FINDINGS_EXIT_CODE: u8 = 2;
+
 fn run_inner() -> Result<ExitCode, anyhow::Error> {
     let cli = Cli::parse();
     let root = resolve_root(cli.root)?;
@@ -237,9 +242,8 @@ fn run_inner() -> Result<ExitCode, anyhow::Error> {
     match cli.command {
         Command::Links { action } => match action {
             LinksAction::Check => {
-                let count = crate::cmd::links::check(&wiki)?;
-                if count > 0 {
-                    eprintln!("{count} bare mention(s) found");
+                if crate::cmd::links::check(&wiki)? > 0 {
+                    return Ok(ExitCode::from(FINDINGS_EXIT_CODE));
                 }
             }
             LinksAction::Fix { write } => {
@@ -259,24 +263,20 @@ fn run_inner() -> Result<ExitCode, anyhow::Error> {
                 }
             }
             LinksAction::Broken => {
-                let count = crate::cmd::links::broken(&wiki)?;
-                if count > 0 {
-                    eprintln!("{count} broken link(s) found");
-                    return Ok(ExitCode::from(1));
+                if crate::cmd::links::broken(&wiki)? > 0 {
+                    return Ok(ExitCode::from(FINDINGS_EXIT_CODE));
                 }
             }
             LinksAction::Orphans => {
-                let count = crate::cmd::links::orphans(&wiki)?;
-                if count > 0 {
-                    eprintln!("{count} orphan page(s) found");
+                if crate::cmd::links::orphans(&wiki)? > 0 {
+                    return Ok(ExitCode::from(FINDINGS_EXIT_CODE));
                 }
             }
         },
 
         Command::Lint { severity } => {
-            let errors = crate::cmd::lint::lint(&wiki, severity.into())?;
-            if errors > 0 {
-                return Ok(ExitCode::from(2));
+            if crate::cmd::lint::lint(&wiki, severity.into())?.errors > 0 {
+                return Ok(ExitCode::from(FINDINGS_EXIT_CODE));
             }
         }
 

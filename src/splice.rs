@@ -123,14 +123,6 @@ pub fn offset_to_line(line_offsets: &[usize], offset: usize) -> usize {
     }
 }
 
-/// Convert a byte offset to (1-based line, 1-based column).
-pub fn offset_to_line_col(source: &str, offset: usize) -> (usize, usize) {
-    let line_offsets = compute_line_offsets(source);
-    let line = offset_to_line(&line_offsets, offset);
-    let col = offset - line_offsets[line];
-    (line + 1, col + 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,20 +147,5 @@ mod tests {
         let edits = vec![(7..11, "[[RLHF]]".to_owned())];
         let result = apply(source, &edits);
         assert_eq!(result, "before [[RLHF]] after");
-    }
-
-    #[test]
-    fn offset_to_line_col_first_line() {
-        let source = "hello world";
-        assert_eq!(offset_to_line_col(source, 0), (1, 1));
-        assert_eq!(offset_to_line_col(source, 6), (1, 7));
-    }
-
-    #[test]
-    fn offset_to_line_col_multiline() {
-        let source = "line one\nline two\nline three";
-        assert_eq!(offset_to_line_col(source, 9), (2, 1));
-        assert_eq!(offset_to_line_col(source, 14), (2, 6));
-        assert_eq!(offset_to_line_col(source, 18), (3, 1));
     }
 }

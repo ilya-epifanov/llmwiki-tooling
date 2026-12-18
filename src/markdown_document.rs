@@ -37,6 +37,13 @@ impl<'a> TextRegion<'a> {
     }
 }
 
+/// A 1-based line and 1-based byte column in a Markdown file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Location {
+    pub line: usize,
+    pub col: usize,
+}
+
 /// Classification of a byte range within a markdown source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RangeKind {
@@ -91,6 +98,7 @@ pub struct MarkdownDocument {
     classified_ranges: OnceCell<Vec<ClassifiedRange>>,
     unresolved_references: OnceCell<Vec<Range<usize>>>,
     block_ids: OnceCell<Vec<BlockId>>,
+    line_starts: OnceCell<Vec<usize>>,
 }
 
 impl MarkdownDocument {
@@ -106,6 +114,7 @@ impl MarkdownDocument {
             classified_ranges: OnceCell::new(),
             unresolved_references: OnceCell::new(),
             block_ids: OnceCell::new(),
+            line_starts: OnceCell::new(),
         }
     }
 
@@ -211,6 +220,18 @@ impl MarkdownDocument {
         }
     }
 
+    /// Line and column of a source byte offset.
+    pub(crate) fn location(&self, offset: usize) -> Location {
+        let starts = self
+            .line_starts
+            .get_or_init(|| splice::compute_line_offsets(&self.source));
+        let line = splice::offset_to_line(starts, offset);
+        Location {
+            line: line + 1,
+            col: offset - starts[line] + 1,
+        }
+    }
+
     /// Source offset where `span` starts, or where its value's scalar starts.
     pub(crate) fn source_offset(&self, span: &TextSpan) -> usize {
         match span {
@@ -280,5 +301,20 @@ impl MarkdownDocument {
     pub fn block_ids(&self) -> &[BlockId] {
         self.block_ids
             .get_or_init(|| parse::extract_block_ids(&self.source))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locates_offsets_by_line_and_byte_column() {
+        let document = MarkdownDocument::new("line one\nline two\nline three".to_owned());
+        assert_eq!(document.location(0), Location { line: 1, col: 1 });
+        assert_eq!(document.location(6), Location { line: 1, col: 7 });
+        assert_eq!(document.location(9), Location { line: 2, col: 1 });
+        assert_eq!(document.location(14), Location { line: 2, col: 6 });
+        assert_eq!(document.location(18), Location { line: 3, col: 1 });
     }
 }

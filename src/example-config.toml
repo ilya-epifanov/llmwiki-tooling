@@ -86,6 +86,7 @@ autolink_field = "autolink"
 
 # Wiki-wide structural checks. These apply to all pages regardless of directory.
 # Values: "error" (causes exit code 2), "warn" (prints but exits 0), "off"
+# Each finding is printed to stdout as `path[:line:col]: severity[tag]: message`.
 [checks]
 # Managed-page internal links must resolve to a non-verbatim Markdown file.
 # Obsidian links resolve by page name or alias; Markdown links resolve by path.
@@ -115,6 +116,11 @@ conflicting_definitions = "error"
 # Every reference definition must be used by a reference link or image.
 # Default: "warn"
 unused_definitions = "warn"
+
+# Plain text naming a page or alias must be an internal link, in every
+# non-verbatim file (the same files `links check` scans).
+# Default: "warn"
+bare_mentions = "warn"
 
 # Parameterized rules scoped to directories, frontmatter predicates, or both.
 # Each rule has a `check` type and a `severity` ("error", "warn", or "off").

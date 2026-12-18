@@ -73,16 +73,18 @@ fn repo_wide_commands_scan_loose_notes_and_skip_verbatim() {
     assert!(!stdout.contains("drafts/ignored.md"), "{stdout}");
 
     let broken = run(dir.path(), &["links", "broken"]);
-    assert!(!broken.status.success());
+    assert_eq!(broken.status.code(), Some(2), "{}", text(&broken.stderr));
     let stdout = text(&broken.stdout);
     assert!(stdout.contains("overview.md"), "{stdout}");
     assert!(!stdout.contains("drafts/ignored.md"), "{stdout}");
 
     let check = run(dir.path(), &["links", "check"]);
-    assert!(check.status.success(), "{}", text(&check.stderr));
+    assert_eq!(check.status.code(), Some(2), "{}", text(&check.stderr));
     let stdout = text(&check.stdout);
     assert!(
-        stdout.contains("overview.md:1:1: bare mention \"Example Resource\""),
+        stdout.contains(
+            "overview.md:1:1: error[bare-mention]: \"Example Resource\" should link to Example Resource"
+        ),
         "{stdout}"
     );
     assert!(!stdout.contains("drafts/ignored.md"), "{stdout}");
@@ -535,10 +537,12 @@ path = "topics"
 
     let output = run(dir.path(), &["lint"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
-    let stderr = text(&output.stderr);
-    assert!(stderr.contains("warn[unmanaged-broken-link]"), "{stderr}");
-    assert!(stderr.contains("loose.md"), "{stderr}");
-    assert!(stderr.contains("1 warning(s)"), "{stderr}");
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("loose.md:1:5: warn[unmanaged-broken-link]: [[Missing Page]]"),
+        "{stdout}"
+    );
+    assert!(text(&output.stderr).contains("1 warning(s)"));
 }
 
 #[test]
@@ -576,13 +580,13 @@ fields = ["owner"]
     .unwrap();
 
     let output = run(dir.path(), &["lint"]);
-    assert!(!output.status.success());
-    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = text(&output.stdout);
     assert!(
-        stderr.contains("items/Concept.md is missing 'owner'"),
-        "{stderr}"
+        stdout.contains("items/Concept.md: error[missing-frontmatter]: is missing 'owner'"),
+        "{stdout}"
     );
-    assert!(!stderr.contains("items/Resource.md"), "{stderr}");
+    assert!(!stdout.contains("items/Resource.md"), "{stdout}");
 }
 
 #[test]
@@ -710,7 +714,7 @@ fn links_fix_matches_aliases_and_keeps_mention_text() {
     let check = run(dir.path(), &["links", "check"]);
     assert!(
         text(&check.stdout).contains(
-            "overview.md:1:1: bare mention \"Named environment\" (should link to named-environment)"
+            "overview.md:1:1: error[bare-mention]: \"Named environment\" should link to named-environment"
         ),
         "{}",
         text(&check.stdout)
@@ -884,22 +888,22 @@ fn lint_reports_conflicting_and_unused_definitions() {
     .unwrap();
 
     let output = run(dir.path(), &["lint"]);
-    let stderr = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
     assert!(
-        stderr.contains("error[conflicting-definition]: [compute job]: ../concepts/compute-job-lease.md in docs/architecture/jobs.md"),
-        "{stderr}"
+        stdout.contains("docs/architecture/jobs.md:3:1: error[conflicting-definition]: [compute job]: ../concepts/compute-job-lease.md"),
+        "{stdout}"
     );
     assert!(
-        stderr.contains("warn[unused-definition]: [old]: ../concepts/compute-job.md in docs/architecture/jobs.md"),
-        "{stderr}"
+        stdout.contains("docs/architecture/jobs.md:6:1: warn[unused-definition]: [old]: ../concepts/compute-job.md"),
+        "{stdout}"
     );
     assert_eq!(
-        stderr.matches("conflicting-definition").count(),
+        stdout.matches("conflicting-definition").count(),
         1,
-        "{stderr}"
+        "{stdout}"
     );
-    assert_eq!(stderr.matches("unused-definition").count(), 1, "{stderr}");
+    assert_eq!(stdout.matches("unused-definition").count(), 1, "{stdout}");
 }
 
 /// Markdown wiki with frontmatter links: `docs/deployment/DEP-1.md` refines
@@ -939,10 +943,10 @@ fn lint_counts_and_checks_frontmatter_links() {
     .unwrap();
     let broken = run(dir.path(), &["lint"]);
     assert!(
-        text(&broken.stderr)
-            .contains("error[broken-link]: [[Missing]] in docs/requirements/JOB-3.md"),
+        text(&broken.stdout)
+            .contains("docs/requirements/JOB-3.md:2:6: error[broken-link]: [[Missing]]"),
         "{}",
-        text(&broken.stderr)
+        text(&broken.stdout)
     );
 }
 
@@ -1049,21 +1053,21 @@ to = { dirs = ["docs/requirements"], field = "area" }
 
     let output = run(dir.path(), &["lint"]);
     assert_eq!(output.status.code(), Some(2));
-    let findings = text(&output.stderr)
+    let findings = text(&output.stdout)
         .lines()
-        .filter(|line| line.starts_with("error[refinement]"))
+        .filter(|line| line.contains("error[refinement]"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
     assert_eq!(
         findings,
         [
-            "error[refinement]: docs/deployment/DEP-3.md: 'refines' has 0 links (expected 1)",
-            "error[refinement]: docs/deployment/DEP-4.md: 'refines' must be text or a list of text; quote links, as in \"[[Page]]\"",
-            "error[refinement]: docs/deployment/DEP-5.md: 'refines' links Elsewhere, which is outside the rule's 'to' pages",
-            "error[refinement]: docs/deployment/DEP-6.md: 'refines' has 2 links (expected 1)",
-            "error[refinement]: docs/requirements/JOB-2.md: 'area' does not link DEP-2, whose 'refines' links it",
-            "error[refinement]: docs/requirements/JOB-2.md: 'area' links DEP-9, whose 'refines' does not link back",
-            "error[refinement]: docs/requirements/JOB-3.md: 'area' does not link DEP-9, whose 'refines' links it",
+            "docs/deployment/DEP-3.md: error[refinement]: 'refines' has 0 links (expected 1)",
+            "docs/deployment/DEP-4.md: error[refinement]: 'refines' must be text or a list of text; quote links, as in \"[[Page]]\"",
+            "docs/deployment/DEP-5.md: error[refinement]: 'refines' links Elsewhere, which is outside the rule's 'to' pages",
+            "docs/deployment/DEP-6.md: error[refinement]: 'refines' has 2 links (expected 1)",
+            "docs/requirements/JOB-2.md: error[refinement]: 'area' does not link DEP-2, whose 'refines' links it",
+            "docs/requirements/JOB-2.md: error[refinement]: 'area' links DEP-9, whose 'refines' does not link back",
+            "docs/requirements/JOB-3.md: error[refinement]: 'area' does not link DEP-9, whose 'refines' links it",
         ]
     );
 }
@@ -1207,15 +1211,92 @@ fn lint_labels_orphans_and_index_gaps_with_their_configured_severity() {
 
     let output = run(dir.path(), &["lint"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
-    let stderr = text(&output.stderr);
+    let stdout = text(&output.stdout);
     assert!(
-        stderr.contains("warn[orphan]: topics/Lonely.md"),
-        "{stderr}"
+        stdout.contains("topics/Lonely.md: warn[orphan]: has no inbound internal links"),
+        "{stdout}"
     );
     assert!(
-        stderr.contains("warn[not-in-index]: topics/Lonely.md"),
-        "{stderr}"
+        stdout.contains("topics/Lonely.md: warn[not-in-index]: is not listed in index"),
+        "{stdout}"
     );
-    assert!(!stderr.contains("error["), "{stderr}");
-    assert!(stderr.contains("2 warning(s)"), "{stderr}");
+    assert!(!stdout.contains("error["), "{stdout}");
+    assert!(text(&output.stderr).contains("2 warning(s)"));
+}
+
+#[test]
+fn lint_reports_bare_mentions_at_their_configured_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            ("topics/Target.md", "# Target\n"),
+            ("topics/Lonely.md", "# Lonely\n\nSee [[Target]].\n"),
+            ("notes.md", "# Notes\n\nLonely pages exist.\n"),
+        ],
+    );
+
+    let output = run(dir.path(), &["lint"]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "notes.md:3:1: warn[bare-mention]: \"Lonely\" should link to Lonely",
+            "topics/Lonely.md: error[orphan]: has no inbound internal links",
+        ],
+        "findings are sorted by path, whatever check reported them"
+    );
+    assert_eq!(output.status.code(), Some(2));
+
+    std::fs::write(
+        dir.path().join("wiki.toml"),
+        "index = \"\"\n\n[checks]\norphan_pages = \"off\"\nbare_mentions = \"error\"\n\n[[directories]]\npath = \"topics\"\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["lint"]);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stdout));
+    assert!(
+        text(&output.stdout).contains("notes.md:3:1: error[bare-mention]"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+#[test]
+fn links_queries_exit_2_on_any_finding_whatever_its_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(dir.path(), &[("topics/Lonely.md", "# Lonely\n")]);
+    std::fs::write(
+        dir.path().join("wiki.toml"),
+        "index = \"\"\n\n[checks]\norphan_pages = \"off\"\n\n[[directories]]\npath = \"topics\"\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["links", "orphans"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        text(&output.stdout),
+        "topics/Lonely.md: error[orphan]: has no inbound internal links\n"
+    );
+
+    let clean = run(dir.path(), &["links", "check"]);
+    assert!(clean.status.success(), "{}", text(&clean.stdout));
+    assert_eq!(text(&clean.stdout), "");
+}
+
+#[test]
+fn links_fix_write_prints_one_updated_line_per_changed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            ("topics/Target.md", "# Target\n"),
+            ("a.md", "Target here.\n"),
+            ("b.md", "No mention.\n"),
+        ],
+    );
+
+    let output = run(dir.path(), &["links", "fix", "--write"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "updated a.md\n");
 }

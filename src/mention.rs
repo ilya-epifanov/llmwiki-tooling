@@ -4,7 +4,6 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 
 use crate::markdown_document::{ClassifiedRange, RangeKind};
 use crate::page::PageId;
-use crate::splice;
 
 /// A phrase that auto-links to a page: its filename stem or one of its `aliases:`.
 #[derive(Debug)]
@@ -19,8 +18,6 @@ pub struct BareMention {
     /// Page the matched phrase links to.
     pub page: PageId,
     pub byte_range: Range<usize>,
-    pub line: usize,
-    pub col: usize,
 }
 
 impl BareMention {
@@ -72,7 +69,6 @@ impl AutolinkMatcher {
         classified_ranges: &[ClassifiedRange],
         self_page: &PageId,
     ) -> Vec<BareMention> {
-        let line_offsets = splice::compute_line_offsets(source);
         let mut mentions = Vec::new();
 
         for cr in classified_ranges {
@@ -121,13 +117,9 @@ impl AutolinkMatcher {
                     }
                 }
 
-                let line_0 = splice::offset_to_line(&line_offsets, abs_start);
-                let col = abs_start - line_offsets[line_0];
                 mentions.push(BareMention {
                     page: page.clone(),
                     byte_range: abs_start..abs_end,
-                    line: line_0 + 1,
-                    col: col + 1,
                 });
             }
         }
@@ -229,17 +221,6 @@ mod tests {
         let matcher = make_matcher(&["GRPO"]);
         let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
         assert!(mentions.is_empty());
-    }
-
-    #[test]
-    fn reports_correct_line_col() {
-        let source = "line one\nGRPO here";
-        let matcher = make_matcher(&["GRPO"]);
-        let ranges = vec![prose_range(9, source.len())];
-        let mentions = matcher.find_bare_mentions(source, &ranges, &PageId::from("other"));
-        assert_eq!(mentions.len(), 1);
-        assert_eq!(mentions[0].line, 2);
-        assert_eq!(mentions[0].col, 1);
     }
 
     #[test]

@@ -19,12 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - links in frontmatter string values are first-class: lint checks them, they count as inbound links, and `rename`, `move`, `sections rename` and `links format` rewrite them in any YAML scalar style (`links format` keeps them inline)
 
 - `reciprocal-link` rule: pages on two sides must link each other through frontmatter fields, optionally with an exact link count
+- `bare_mentions` lint check (warning by default): plain text naming a page or alias that is not an internal link
+- lint findings show the line and column where the check can locate them
 - Markdown image links to wiki pages (`![](Page.md)`) are internal links: lint checks them, and `rename` and `move` update them
 
 ### Changed
 
 - `linking.exclude` filters individual page names and aliases; an excluded name no longer stops a page's aliases from auto-linking
 - `links check` reports the matched text and its target page
+- **breaking:** every finding prints to stdout as `path[:line:col]: severity[tag]: message`, sorted by path; `lint` used to print `severity[tag]: message` to stderr
+- **breaking:** `links check`, `links broken` and `links orphans` exit 2 on any finding; `links check` and `links orphans` used to exit 0, and `links broken` exited 1, the code for a tool failure
 - lint reports broken links in unmanaged files as `unmanaged-broken-link`, matching the `unmanaged_broken_links` setting
 
 ### Fixed

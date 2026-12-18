@@ -137,6 +137,14 @@ llmwiki-tool lint --severity error  # Only errors
 llmwiki-tool lint --severity warn   # Only warnings
 ```
 
+Every finding is one stdout line, `path[:line:col]: severity[tag]: message`, sometimes followed by an indented `-> detail` line; the summary goes to stderr. `lint` exits 2 when it reports an error-severity finding. The `links check`, `links broken` and `links orphans` queries ignore configured severities, label every finding `error`, and exit 2 on any finding. Exit code 1 means the tool itself failed. `links fix --write` and `move --write` print one `updated <path>` or `moved <old> -> <new>` line per change, so a hook can pass changed files to a formatter:
+
+```bash
+llmwiki-tool links fix --write | sed -n 's/^updated //p' | xargs -r prettier --prose-wrap always --write
+```
+
+`[checks].bare_mentions` (default: `warn`) makes `lint` report bare mentions too.
+
 Rules can be scoped by directory (`dirs = ["topics"]`), frontmatter predicate (`when = "type == concept"`), or both.
 
 ### Scan

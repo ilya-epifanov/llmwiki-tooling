@@ -102,7 +102,10 @@ Run and verify output makes sense:
     print!(
         r#"### Step 6: Set up automated linting
 
-Configure `wiki lint` to run automatically before commits. Options:
+Configure `wiki lint` to run automatically before commits. It exits 2 when it
+reports an error-severity finding and 1 when the tool itself fails. To make
+bare mentions block commits, set `[checks] bare_mentions = "error"` instead of
+running `wiki links check` separately. Options:
 - Git pre-commit hook (`.githooks/pre-commit` or `.git/hooks/pre-commit`)
 - Agent hook (e.g., Claude Code `pre-commit` hook in `.claude/settings.json`)
 - Both, if the wiki is edited by agents and humans

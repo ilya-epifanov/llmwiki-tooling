@@ -7,6 +7,7 @@
 pub(crate) mod definitions;
 pub(crate) mod links;
 pub(crate) mod rules;
+pub(crate) mod scope;
 
 use std::path::PathBuf;
 

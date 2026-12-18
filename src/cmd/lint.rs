@@ -98,6 +98,12 @@ fn run_checks(
         ));
     }
 
+    if shown(checks.empty_rule_scope) {
+        results.push((
+            checks.empty_rule_scope,
+            check::scope::empty_rule_scopes(wiki)?,
+        ));
+    }
     for rule in &wiki.config().rules {
         if shown(rule.severity()) {
             results.push((rule.severity(), check::rules::run_rule(wiki, rule)?));
@@ -191,6 +197,50 @@ mod tests {
                 ("papers/P.md", "Source: arxiv.org/abs/2401.00001\n"),
             ]),
             ["topics/A.md: arxiv: references '2401.00002' but no matching page in papers"]
+        );
+    }
+
+    #[test]
+    fn empty_rule_scope_reports_each_dirs_entry_that_matches_no_page() {
+        // `topics/A` names a file, not a directory: a typo that used to pass.
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"required-sections\"\ndirs = [\"topics\", \"topics/A\"]\nsections = [\"Summary\"]\n"
+        );
+        assert_eq!(
+            findings(&[
+                ("wiki.toml", &config),
+                ("topics/A.md", "# A\n\n## Summary\n"),
+            ]),
+            [
+                "wiki.toml: empty-rule-scope: rule #1 (required-sections): dirs entry 'topics/A' matches no page"
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_rule_scope_reports_a_predicate_that_selects_no_page() {
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"required-frontmatter\"\nwhen = \"status == deprecated\"\nfields = [\"replaced_by\"]\n\n[[rules]]\ncheck = \"required-frontmatter\"\nwhen = \"status == deprecated\"\nfields = [\"replaced_by\"]\nallow_empty_scope = true\n\n[[rules]]\ncheck = \"required-frontmatter\"\nwhen = \"status == deprecated\"\nfields = [\"replaced_by\"]\nseverity = \"off\"\n"
+        );
+        assert_eq!(
+            findings(&[
+                ("wiki.toml", &config),
+                ("topics/A.md", "---\nstatus: current\n---\n# A\n"),
+            ]),
+            ["wiki.toml: empty-rule-scope: rule #1 (required-frontmatter) selects no page"]
+        );
+    }
+
+    #[test]
+    fn empty_rule_scope_names_the_reciprocal_link_side() {
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"reciprocal-link\"\nname = \"refinement\"\nfrom = {{ dirs = [\"topics\"], field = \"refines\" }}\nto = {{ dirs = [\"requirements\"], field = \"area\" }}\n"
+        );
+        assert_eq!(
+            findings(&[("wiki.toml", &config), ("topics/A.md", "# A\n"),]),
+            [
+                "wiki.toml: empty-rule-scope: rule #1 'refinement' 'to' side: dirs entry 'requirements' matches no page"
+            ]
         );
     }
 }

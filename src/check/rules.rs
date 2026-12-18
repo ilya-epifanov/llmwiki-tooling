@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::check::Finding;
-use crate::config::{LinkSide, MatchMode, RuleConfig, RulePredicate, WikiConfig};
+use crate::check::{Finding, scope};
+use crate::config::{LinkSide, MatchMode, RuleConfig, Scope};
 use crate::error::WikiError;
 use crate::frontmatter::Frontmatter;
 use crate::page::PageId;
@@ -13,32 +13,20 @@ use crate::wiki::Wiki;
 pub(crate) fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<Vec<Finding>, WikiError> {
     match rule {
         RuleConfig::RequiredSections {
-            dirs,
-            when,
-            sections,
-            ..
-        } => run_required_sections(wiki, dirs, when.as_ref(), sections),
-        RuleConfig::RequiredFrontmatter {
-            dirs, when, fields, ..
-        } => run_required_frontmatter(wiki, dirs, when.as_ref(), fields),
+            scope, sections, ..
+        } => run_required_sections(wiki, scope, sections),
+        RuleConfig::RequiredFrontmatter { scope, fields, .. } => {
+            run_required_frontmatter(wiki, scope, fields)
+        }
         RuleConfig::MirrorParity { left, right, .. } => run_mirror_parity(wiki, left, right),
         RuleConfig::CitationPattern {
             name,
-            dirs,
-            when,
+            scope,
             pattern,
             match_in,
             match_mode,
             ..
-        } => run_citation_pattern(
-            wiki,
-            name,
-            dirs,
-            when.as_ref(),
-            pattern,
-            match_in,
-            *match_mode,
-        ),
+        } => run_citation_pattern(wiki, name, scope, pattern, match_in, *match_mode),
         RuleConfig::ReciprocalLink { name, from, to, .. } => {
             run_reciprocal_link(wiki, name, from, to)
         }
@@ -84,7 +72,7 @@ fn side_pages<'a>(
     findings: &mut Vec<(&'a Path, String)>,
 ) -> Result<HashMap<&'a PageId, SidePage<'a>>, WikiError> {
     let mut pages = HashMap::new();
-    for page in scoped_pages(wiki, &side.dirs, side.when.as_ref())? {
+    for page in scope::select(wiki, &side.scope)? {
         let document = wiki.file(&page.file_path)?;
         let problem = match document.frontmatter() {
             Ok(frontmatter) => field_shape_problem(frontmatter, &side.field),
@@ -195,51 +183,13 @@ fn run_reciprocal_link(
         .collect())
 }
 
-struct ScopedPage<'a> {
-    id: &'a PageId,
-    rel_path: &'a Path,
-    file_path: PathBuf,
-}
-
-fn scoped_pages<'a>(
-    wiki: &'a Wiki,
-    dirs: &[String],
-    when: Option<&RulePredicate>,
-) -> Result<Vec<ScopedPage<'a>>, WikiError> {
-    let mut pages = Vec::new();
-    for (id, rel_path) in wiki.pages() {
-        if !dirs.is_empty() && !WikiConfig::matches_dirs(rel_path, dirs) {
-            continue;
-        }
-        let file_path = wiki.abs_path(rel_path);
-        if let Some(predicate) = when
-            && !matches!(wiki.file(&file_path)?.frontmatter(), Ok(Some(fm)) if predicate_matches(predicate, fm))
-        {
-            continue;
-        }
-        pages.push(ScopedPage {
-            id,
-            rel_path,
-            file_path,
-        });
-    }
-    Ok(pages)
-}
-
-fn predicate_matches(predicate: &RulePredicate, fm: &Frontmatter) -> bool {
-    fm.get_str_list(&predicate.field)
-        .iter()
-        .any(|value| *value == predicate.value)
-}
-
 fn run_required_sections(
     wiki: &Wiki,
-    dirs: &[String],
-    when: Option<&RulePredicate>,
+    scope: &Scope,
     sections: &[String],
 ) -> Result<Vec<Finding>, WikiError> {
     let mut findings = Vec::new();
-    for page in scoped_pages(wiki, dirs, when)? {
+    for page in scope::select(wiki, scope)? {
         let headings = wiki.file(&page.file_path)?.headings();
         for required in sections {
             if !headings
@@ -259,12 +209,11 @@ fn run_required_sections(
 
 fn run_required_frontmatter(
     wiki: &Wiki,
-    dirs: &[String],
-    when: Option<&RulePredicate>,
+    scope: &Scope,
     fields: &[String],
 ) -> Result<Vec<Finding>, WikiError> {
     let mut findings = Vec::new();
-    for page in scoped_pages(wiki, dirs, when)? {
+    for page in scope::select(wiki, scope)? {
         match wiki.file(&page.file_path)?.frontmatter() {
             Ok(Some(fm)) => {
                 for field in fields {
@@ -380,8 +329,7 @@ impl MatchDirCache {
 fn run_citation_pattern(
     wiki: &Wiki,
     name: &str,
-    dirs: &[String],
-    when: Option<&RulePredicate>,
+    scope: &Scope,
     pattern: &str,
     match_in: &str,
     match_mode: MatchMode,
@@ -392,7 +340,7 @@ fn run_citation_pattern(
     let cache = MatchDirCache::load(wiki, &match_dir, match_mode)?;
 
     let mut findings = Vec::new();
-    for page in scoped_pages(wiki, dirs, when)? {
+    for page in scope::select(wiki, scope)? {
         let document = wiki.file(&page.file_path)?;
         for cap in regex.captures_iter(document.source()) {
             let Some(id) = cap.name("id") else {

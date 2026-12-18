@@ -164,6 +164,7 @@ pub struct ChecksConfig {
     pub conflicting_definitions: Severity,
     pub unused_definitions: Severity,
     pub bare_mentions: Severity,
+    pub empty_rule_scope: Severity,
 }
 
 /// Frontmatter predicate that restricts a rule to matching pages.
@@ -202,18 +203,41 @@ fn strip_quotes(value: &str) -> &str {
         .unwrap_or(value)
 }
 
+/// The pages a rule applies to: managed pages under any of `dirs` (every
+/// managed page when `dirs` is empty) whose frontmatter matches `when`.
+#[derive(Debug, Clone)]
+pub struct Scope {
+    pub dirs: Vec<String>,
+    pub when: Option<RulePredicate>,
+    /// Whether the scope may select no pages, or a `dirs` entry may match
+    /// none, without an `empty_rule_scope` finding.
+    pub allow_empty: bool,
+}
+
+impl Scope {
+    fn parse(
+        dirs: Vec<String>,
+        when: Option<String>,
+        allow_empty: bool,
+    ) -> Result<Self, ConfigError> {
+        Ok(Self {
+            dirs: dirs.into_iter().map(|d| normalize_path(&d)).collect(),
+            when: when.as_deref().map(RulePredicate::parse).transpose()?,
+            allow_empty,
+        })
+    }
+}
+
 /// A parameterized rule scoped to specific directories and/or frontmatter.
 #[derive(Debug, Clone)]
 pub enum RuleConfig {
     RequiredSections {
-        dirs: Vec<String>,
-        when: Option<RulePredicate>,
+        scope: Scope,
         sections: Vec<String>,
         severity: Severity,
     },
     RequiredFrontmatter {
-        dirs: Vec<String>,
-        when: Option<RulePredicate>,
+        scope: Scope,
         fields: Vec<String>,
         severity: Severity,
     },
@@ -224,8 +248,7 @@ pub enum RuleConfig {
     },
     CitationPattern {
         name: String,
-        dirs: Vec<String>,
-        when: Option<RulePredicate>,
+        scope: Scope,
         pattern: String,
         match_in: String,
         match_mode: MatchMode,
@@ -245,8 +268,7 @@ pub enum RuleConfig {
 /// holding their links to the other side.
 #[derive(Debug, Clone)]
 pub struct LinkSide {
-    pub dirs: Vec<String>,
-    pub when: Option<RulePredicate>,
+    pub scope: Scope,
     pub field: String,
     /// Exact number of links each page's field must hold, if set.
     pub count: Option<usize>,
@@ -260,6 +282,41 @@ impl RuleConfig {
             | Self::MirrorParity { severity, .. }
             | Self::CitationPattern { severity, .. }
             | Self::ReciprocalLink { severity, .. } => *severity,
+        }
+    }
+
+    /// The `check` value that selects this rule kind in `wiki.toml`.
+    pub fn check_name(&self) -> &'static str {
+        match self {
+            Self::RequiredSections { .. } => "required-sections",
+            Self::RequiredFrontmatter { .. } => "required-frontmatter",
+            Self::MirrorParity { .. } => "mirror-parity",
+            Self::CitationPattern { .. } => "citation-pattern",
+            Self::ReciprocalLink { .. } => "reciprocal-link",
+        }
+    }
+
+    /// The rule's `name`, for rule kinds that have one.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::CitationPattern { name, .. } | Self::ReciprocalLink { name, .. } => Some(name),
+            Self::RequiredSections { .. }
+            | Self::RequiredFrontmatter { .. }
+            | Self::MirrorParity { .. } => None,
+        }
+    }
+
+    /// The rule's page scopes, each with the side it belongs to when the rule
+    /// has sides.
+    pub fn scopes(&self) -> Vec<(Option<&'static str>, &Scope)> {
+        match self {
+            Self::RequiredSections { scope, .. }
+            | Self::RequiredFrontmatter { scope, .. }
+            | Self::CitationPattern { scope, .. } => vec![(None, scope)],
+            Self::ReciprocalLink { from, to, .. } => {
+                vec![(Some("from"), &from.scope), (Some("to"), &to.scope)]
+            }
+            Self::MirrorParity { .. } => Vec::new(),
         }
     }
 }
@@ -369,6 +426,8 @@ struct RawChecksConfig {
     unused_definitions: Option<Severity>,
     #[serde(default)]
     bare_mentions: Option<Severity>,
+    #[serde(default)]
+    empty_rule_scope: Option<Severity>,
 }
 
 #[derive(Deserialize)]
@@ -380,6 +439,8 @@ enum RawRuleConfig {
         dirs: Vec<String>,
         #[serde(default)]
         when: Option<String>,
+        #[serde(default)]
+        allow_empty_scope: bool,
         sections: Vec<String>,
         #[serde(default)]
         severity: Option<Severity>,
@@ -390,6 +451,8 @@ enum RawRuleConfig {
         dirs: Vec<String>,
         #[serde(default)]
         when: Option<String>,
+        #[serde(default)]
+        allow_empty_scope: bool,
         fields: Vec<String>,
         #[serde(default)]
         severity: Option<Severity>,
@@ -408,6 +471,8 @@ enum RawRuleConfig {
         dirs: Vec<String>,
         #[serde(default)]
         when: Option<String>,
+        #[serde(default)]
+        allow_empty_scope: bool,
         #[serde(default)]
         pattern: Option<String>,
         #[serde(default)]
@@ -435,6 +500,8 @@ struct RawLinkSide {
     dirs: Vec<String>,
     #[serde(default)]
     when: Option<String>,
+    #[serde(default)]
+    allow_empty_scope: bool,
     field: String,
     #[serde(default)]
     count: Option<usize>,
@@ -443,8 +510,7 @@ struct RawLinkSide {
 impl RawLinkSide {
     fn convert(self) -> Result<LinkSide, ConfigError> {
         Ok(LinkSide {
-            dirs: self.dirs.into_iter().map(|d| normalize_path(&d)).collect(),
-            when: parse_when(self.when)?,
+            scope: Scope::parse(self.dirs, self.when, self.allow_empty_scope)?,
             field: self.field,
             count: self.count,
         })
@@ -510,6 +576,7 @@ impl WikiConfig {
                 conflicting_definitions: Severity::Error,
                 unused_definitions: Severity::Warn,
                 bare_mentions: Severity::Warn,
+                empty_rule_scope: Severity::Error,
             },
             rules: Vec::new(),
         }
@@ -591,6 +658,7 @@ impl WikiConfig {
                 .unwrap_or(Severity::Error),
             unused_definitions: raw.checks.unused_definitions.unwrap_or(Severity::Warn),
             bare_mentions: raw.checks.bare_mentions.unwrap_or(Severity::Warn),
+            empty_rule_scope: raw.checks.empty_rule_scope.unwrap_or(Severity::Error),
         };
 
         let mut rules = Vec::new();
@@ -676,22 +744,22 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
         RawRuleConfig::RequiredSections {
             dirs,
             when,
+            allow_empty_scope,
             sections,
             severity,
         } => Ok(RuleConfig::RequiredSections {
-            dirs: dirs.into_iter().map(|d| normalize_path(&d)).collect(),
-            when: parse_when(when)?,
+            scope: Scope::parse(dirs, when, allow_empty_scope)?,
             sections,
             severity: severity.unwrap_or(Severity::Error),
         }),
         RawRuleConfig::RequiredFrontmatter {
             dirs,
             when,
+            allow_empty_scope,
             fields,
             severity,
         } => Ok(RuleConfig::RequiredFrontmatter {
-            dirs: dirs.into_iter().map(|d| normalize_path(&d)).collect(),
-            when: parse_when(when)?,
+            scope: Scope::parse(dirs, when, allow_empty_scope)?,
             fields,
             severity: severity.unwrap_or(Severity::Error),
         }),
@@ -708,6 +776,7 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
             name,
             dirs,
             when,
+            allow_empty_scope,
             pattern,
             preset,
             match_in,
@@ -733,8 +802,7 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
             };
             Ok(RuleConfig::CitationPattern {
                 name,
-                dirs: dirs.into_iter().map(|d| normalize_path(&d)).collect(),
-                when: parse_when(when)?,
+                scope: Scope::parse(dirs, when, allow_empty_scope)?,
                 pattern: resolved_pattern,
                 match_in: normalize_path(&match_in),
                 match_mode: resolved_mode,
@@ -753,10 +821,6 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
             severity: severity.unwrap_or(Severity::Error),
         }),
     }
-}
-
-fn parse_when(when: Option<String>) -> Result<Option<RulePredicate>, ConfigError> {
-    when.as_deref().map(RulePredicate::parse).transpose()
 }
 
 fn path_matches_prefix(rel_path: &Path, prefix: &str) -> bool {
@@ -948,6 +1012,7 @@ severity = "warn"
                 conflicting_definitions: Severity::Error,
                 unused_definitions: Severity::Warn,
                 bare_mentions: Severity::Warn,
+                empty_rule_scope: Severity::Error,
             },
             rules: Vec::new(),
         };
@@ -1026,11 +1091,12 @@ fields = ["owner"]
         let raw: RawConfig = toml::from_str(toml).unwrap();
         let config = WikiConfig::from_raw(raw).unwrap();
 
-        let RuleConfig::RequiredFrontmatter { dirs, when, .. } = &config.rules[0] else {
+        let RuleConfig::RequiredFrontmatter { scope, .. } = &config.rules[0] else {
             panic!("expected required-frontmatter rule");
         };
-        assert!(dirs.is_empty());
-        let when = when.as_ref().unwrap();
+        assert!(scope.dirs.is_empty());
+        assert!(!scope.allow_empty);
+        let when = scope.when.as_ref().unwrap();
         assert_eq!(when.field, "type");
         assert_eq!(when.value, "concept");
     }

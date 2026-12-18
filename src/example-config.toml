@@ -122,6 +122,14 @@ unused_definitions = "warn"
 # Default: "warn"
 bare_mentions = "warn"
 
+# Every rule scope must select at least one managed page, and every `dirs`
+# entry of a scope must match one. Reported against wiki.toml. A rule (or a
+# reciprocal-link side) can set `allow_empty_scope = true` to opt out, e.g. a
+# `when = "status == deprecated"` rule before any page is deprecated.
+# Rules with severity "off" are not checked.
+# Default: "error"
+empty_rule_scope = "error"
+
 # Parameterized rules scoped to directories, frontmatter predicates, or both.
 # Each rule has a `check` type and a `severity` ("error", "warn", or "off").
 #
@@ -129,6 +137,8 @@ bare_mentions = "warn"
 #   dirs = ["wiki"] matches any page under wiki/ (including subdirectories)
 #   dirs = ["wiki/concepts"] matches only pages under wiki/concepts/
 # The optional `when` field matches frontmatter equality, e.g. `when = "type == concept"`.
+# A scope that selects no page is an `empty_rule_scope` finding unless the rule
+# sets `allow_empty_scope = true`.
 # --- Required sections ---
 # Pages in the specified directories must contain these ## headings.
 

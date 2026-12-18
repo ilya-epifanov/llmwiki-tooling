@@ -145,7 +145,7 @@ llmwiki-tool links fix --write | sed -n 's/^updated //p' | xargs -r prettier --p
 
 `[checks].bare_mentions` (default: `warn`) makes `lint` report bare mentions too.
 
-Rules can be scoped by directory (`dirs = ["topics"]`), frontmatter predicate (`when = "type == concept"`), or both.
+Rules can be scoped by directory (`dirs = ["topics"]`), frontmatter predicate (`when = "type == concept"`), or both. `[checks].empty_rule_scope` (default: `error`) reports a scope that selects no managed page and each `dirs` entry that matches none, so a typo or an empty directory cannot turn a rule into a silent no-op. Set `allow_empty_scope = true` on a rule, or on one side of a `reciprocal-link` rule, when an empty scope is expected.
 
 ### Scan
 

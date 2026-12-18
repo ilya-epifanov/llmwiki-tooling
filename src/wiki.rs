@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use elsa::FrozenMap;
 
 use crate::config::WikiConfig;
-use crate::error::WikiError;
+use crate::error::{NotAPageReason, PageArgError, WikiError};
 use crate::inventory::{MarkdownFile, MarkdownFileSet};
 use crate::markdown_document::MarkdownDocument;
 use crate::markdown_links;
@@ -259,6 +259,37 @@ impl Wiki {
         let id = PageId::from(name);
         let canonical = self.canonical_id(&id)?;
         Some((canonical, self.targets.get(canonical)?))
+    }
+
+    /// The page a command-line argument names: a page name or alias, or,
+    /// when it contains `/` or ends in `.md`, the path of a page relative to
+    /// the wiki root.
+    pub fn resolve_page_arg(&self, input: &str) -> Result<(&PageId, &PathBuf), PageArgError> {
+        if !(input.contains('/') || input.ends_with(".md")) {
+            return self
+                .find(input)
+                .ok_or_else(|| PageArgError::UnknownName(input.to_owned()));
+        }
+        let not_a_page = |reason| PageArgError::NotAPage {
+            path: input.to_owned(),
+            reason,
+        };
+        let abs_path = markdown_links::normalize_path(self.abs_path(Path::new(input)));
+        if !abs_path.is_file() {
+            return Err(not_a_page(NotAPageReason::Missing));
+        }
+        if !self.scannable_files.contains(&abs_path) {
+            return Err(not_a_page(NotAPageReason::Excluded));
+        }
+        let rel_path = self.rel_path(&abs_path);
+        let stem = rel_path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        match self.find(stem) {
+            Some((id, path)) if path == rel_path => Ok((id, path)),
+            _ => Err(not_a_page(NotAPageReason::Unmanaged)),
+        }
     }
 
     pub fn resolve_internal_link(

@@ -13,10 +13,7 @@ pub fn move_page(
     dest_dir: &Path,
     write: bool,
 ) -> Result<(), WikiError> {
-    let page_id = PageId::from(page_name);
-    let Some((page_id, rel_path)) = wiki.find(page_name) else {
-        return Err(WikiError::PageNotFound(page_id));
-    };
+    let (page_id, rel_path) = wiki.resolve_page_arg(page_name)?;
 
     let old_path = wiki.abs_path(rel_path);
     let dest_dir = markdown_links::normalize_path(wiki.abs_path(dest_dir));

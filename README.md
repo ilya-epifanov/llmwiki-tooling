@@ -103,6 +103,8 @@ llmwiki-tool move "Page Name" archive/topics --write # Move and rebase relative 
 
 Moves a page file and updates relative inline and Reference-style Markdown destinations that would otherwise point at the old location. Obsidian links usually do not need updates because resolution is name-based.
 
+`move`, `rename` and `refs to|from` take a page name, an alias, or a path to the page relative to the wiki root (anything containing `/` or ending in `.md`), such as `topics/DEP-1.md`. They fail when the argument names no page, and say why.
+
 ### Sections
 
 ```bash

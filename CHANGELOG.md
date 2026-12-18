@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `reciprocal-link` rule: pages on two sides must link each other through frontmatter fields, optionally with an exact link count
 - `bare_mentions` lint check (warning by default): plain text naming a page or alias that is not an internal link
 - lint findings show the line and column where the check can locate them
+- `move`, `rename` and `refs` accept a path to a page relative to the wiki root, such as `docs/deployment/DEP-1.md`, as well as a page name or alias
 - `empty_rule_scope` lint check (error by default): a rule scope that selects no managed page, or a `dirs` entry that matches none; rules opt out with `allow_empty_scope = true`
 - Markdown image links to wiki pages (`![](Page.md)`) are internal links: lint checks them, and `rename` and `move` update them
 
@@ -33,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - lint reports broken links in unmanaged files as `unmanaged-broken-link`, matching the `unmanaged_broken_links` setting
 
 ### Fixed
+
+- page-not-found errors repeat the argument as typed instead of lowercased, and say that a page name, alias or path is expected; a path that is not a page says whether it is missing, verbatim or ignored, or outside the wiki directories
+- `refs to` and `refs from` fail on an unknown page instead of reporting no links
 
 - lint labels orphan and index-coverage findings with their configured severity; they were always labelled `error`
 - `rename` keeps links that name the page by an alias, which still resolve after the rename

@@ -1300,3 +1300,71 @@ fn links_fix_write_prints_one_updated_line_per_changed_file() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "updated a.md\n");
 }
+
+#[test]
+fn page_arguments_accept_a_path_to_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            ("topics/DEP-1.md", "# DEP-1\n"),
+            ("overview.md", "See [[DEP-1]].\n"),
+        ],
+    );
+    std::fs::create_dir(dir.path().join("topics/archive")).unwrap();
+
+    let refs = run(dir.path(), &["refs", "to", "topics/DEP-1.md"]);
+    assert!(refs.status.success(), "{}", text(&refs.stderr));
+    assert_eq!(text(&refs.stdout), "overview.md -> topics/DEP-1.md\n");
+
+    let moved = run(
+        dir.path(),
+        &["move", "topics/DEP-1.md", "topics/archive", "--write"],
+    );
+    assert!(moved.status.success(), "{}", text(&moved.stderr));
+    assert!(dir.path().join("topics/archive/DEP-1.md").is_file());
+}
+
+#[test]
+fn page_argument_errors_repeat_the_input_and_say_what_is_expected() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[("topics/DEP-1.md", "# DEP-1\n"), ("loose.md", "# Loose\n")],
+    );
+    std::fs::write(
+        dir.path().join("wiki.toml"),
+        "index = \"\"\nverbatim = [\"raw/\"]\n\n[[directories]]\npath = \"topics\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir(dir.path().join("raw")).unwrap();
+    std::fs::write(dir.path().join("raw/DEP-2.md"), "# DEP-2\n").unwrap();
+
+    let cases: [(&[&str], &str); 5] = [
+        (
+            &["move", "DEP-9", "topics"],
+            "error: no page named 'DEP-9': expected a page name or alias, or a path to a page\n",
+        ),
+        (
+            &["rename", "topics/DEP-9.md", "DEP-10"],
+            "error: 'topics/DEP-9.md' is not a page: no such file\n",
+        ),
+        (
+            &["move", "loose.md", "topics"],
+            "error: 'loose.md' is not a page: it is outside the configured wiki directories\n",
+        ),
+        (
+            &["move", "raw/DEP-2.md", "topics"],
+            "error: 'raw/DEP-2.md' is not a page: it is verbatim or ignored\n",
+        ),
+        (
+            &["refs", "from", "Unknown Page"],
+            "error: no page named 'Unknown Page': expected a page name or alias, or a path to a page\n",
+        ),
+    ];
+    for (args, expected) in cases {
+        let output = run(dir.path(), args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(text(&output.stderr), expected, "{args:?}");
+    }
+}

@@ -1,8 +1,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use crate::page::PageId;
-
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("reading config '{path}'")]
@@ -92,8 +90,8 @@ pub enum WikiError {
         source: FrontmatterError,
     },
 
-    #[error("page not found: {0}")]
-    PageNotFound(PageId),
+    #[error(transparent)]
+    PageArg(#[from] PageArgError),
 
     #[error("target path already exists: '{path}'")]
     TargetPathExists { path: PathBuf },
@@ -149,13 +147,34 @@ pub enum FrontmatterError {
     },
 }
 
+/// A command-line argument that should name a page but does not.
+#[derive(Debug, thiserror::Error)]
+pub enum PageArgError {
+    #[error("no page named '{0}': expected a page name or alias, or a path to a page")]
+    UnknownName(String),
+
+    #[error("'{path}' is not a page: {reason}")]
+    NotAPage {
+        path: String,
+        reason: NotAPageReason,
+    },
+}
+
+/// Why a path argument names no page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotAPageReason {
+    #[error("no such file")]
+    Missing,
+    #[error("it is verbatim or ignored")]
+    Excluded,
+    #[error("it is outside the configured wiki directories")]
+    Unmanaged,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RenameError {
     #[error(transparent)]
     Wiki(#[from] WikiError),
-
-    #[error("source page not found: {0}")]
-    SourceNotFound(PageId),
 
     #[error("target page already exists: '{path}'")]
     TargetExists { path: PathBuf },

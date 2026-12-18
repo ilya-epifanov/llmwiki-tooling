@@ -15,10 +15,7 @@ pub fn rename(
     new_name: &str,
     write: bool,
 ) -> Result<(), RenameError> {
-    let requested_id = PageId::from(old_name);
-    let Some((old_id, old_rel_path)) = wiki.find(old_name) else {
-        return Err(RenameError::SourceNotFound(requested_id));
-    };
+    let (old_id, old_rel_path) = wiki.resolve_page_arg(old_name).map_err(WikiError::from)?;
     let old_id = old_id.clone();
     let old_stem = old_rel_path
         .file_stem()

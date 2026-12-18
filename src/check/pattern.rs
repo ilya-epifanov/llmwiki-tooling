@@ -30,19 +30,10 @@ fn find_matches(
     regex: &Regex,
     regions: Option<&[RegionKind]>,
 ) -> Vec<PatternMatch> {
-    let id_of =
-        |captures: &regex_lite::Captures<'_>| captures.name("id").map(|id| id.as_str().to_owned());
     let Some(regions) = regions else {
         return regex
             .captures_iter(document.source())
-            .map(|captures| {
-                let whole = captures.get(0).expect("group 0 always matches");
-                PatternMatch {
-                    source: whole.range(),
-                    text: whole.as_str().to_owned(),
-                    id: id_of(&captures),
-                }
-            })
+            .map(|captures| to_match(&captures, |range| range))
             .collect();
     };
     document
@@ -50,16 +41,24 @@ fn find_matches(
         .iter()
         .filter(|run| regions.contains(&run.kind))
         .flat_map(|run| {
-            regex.captures_iter(run.text()).map(move |captures| {
-                let whole = captures.get(0).expect("group 0 always matches");
-                PatternMatch {
-                    source: run.source_range(whole.range()),
-                    text: whole.as_str().to_owned(),
-                    id: id_of(&captures),
-                }
-            })
+            regex
+                .captures_iter(run.text())
+                .map(|captures| to_match(&captures, |range| run.source_range(range)))
         })
         .collect()
+}
+
+/// The match `captures` describe, placed in the source by `source_range`.
+fn to_match(
+    captures: &regex_lite::Captures<'_>,
+    source_range: impl FnOnce(Range<usize>) -> Range<usize>,
+) -> PatternMatch {
+    let whole = captures.get(0).expect("group 0 always matches");
+    PatternMatch {
+        source: source_range(whole.range()),
+        text: whole.as_str().to_owned(),
+        id: captures.name("id").map(|id| id.as_str().to_owned()),
+    }
 }
 
 /// Pre-loaded match directory data to avoid re-walking per citation capture.

@@ -282,16 +282,12 @@ impl Wiki {
         if !abs_path.is_file() {
             return Err(not_a_page(NotAPageReason::Missing));
         }
-        if !self.scannable_files.contains(&abs_path) {
-            return Err(not_a_page(NotAPageReason::Excluded));
-        }
         let rel_path = self.rel_path(&abs_path);
-        let stem = rel_path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default();
-        match self.find(stem) {
-            Some((id, path)) if path == rel_path => Ok((id, path)),
+        let Some((path, id)) = self.path_ids.get_key_value(rel_path) else {
+            return Err(not_a_page(NotAPageReason::Excluded));
+        };
+        match self.targets.get_key_value(id) {
+            Some((id, target)) if target == path => Ok((id, target)),
             _ => Err(not_a_page(NotAPageReason::Unmanaged)),
         }
     }

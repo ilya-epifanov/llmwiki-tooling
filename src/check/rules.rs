@@ -85,8 +85,9 @@ fn field_shape_problem(frontmatter: Option<&Frontmatter>, field: &str) -> Option
 /// `side.count`.
 fn side_pages<'a>(
     wiki: &'a Wiki,
+    name: &str,
     side: &LinkSide,
-    findings: &mut Vec<(&'a Path, String)>,
+    findings: &mut Vec<Finding>,
 ) -> Result<HashMap<&'a PageId, SidePage<'a>>, WikiError> {
     let mut pages = HashMap::new();
     for page in scope::select(wiki, &side.scope)? {
@@ -97,7 +98,7 @@ fn side_pages<'a>(
         };
         let links = match problem {
             Some(problem) => {
-                findings.push((page.rel_path, problem));
+                findings.push(Finding::new(page.rel_path, name, problem));
                 None
             }
             None => {
@@ -105,8 +106,9 @@ fn side_pages<'a>(
                 if let Some(count) = side.count
                     && links.len() != count
                 {
-                    findings.push((
+                    findings.push(Finding::new(
                         page.rel_path,
+                        name,
                         format!(
                             "'{}' has {} links (expected {count})",
                             side.field,
@@ -144,15 +146,16 @@ fn run_reciprocal_link(
     to: &LinkSide,
 ) -> Result<Vec<Finding>, WikiError> {
     let mut findings = Vec::new();
-    let from_pages = side_pages(wiki, from, &mut findings)?;
-    let to_pages = side_pages(wiki, to, &mut findings)?;
+    let from_pages = side_pages(wiki, name, from, &mut findings)?;
+    let to_pages = side_pages(wiki, name, to, &mut findings)?;
     let display = |page: &PageId| wiki.page_label(page).to_owned();
 
     for (&page, side_page) in &from_pages {
         for target in side_page.links.iter().flatten() {
             match to_pages.get(target) {
-                None => findings.push((
+                None => findings.push(Finding::new(
                     side_page.rel_path,
+                    name,
                     format!(
                         "'{}' links {}, which is outside the rule's 'to' pages",
                         from.field,
@@ -160,8 +163,9 @@ fn run_reciprocal_link(
                     ),
                 )),
                 Some(target_page) if !target_page.links_to(page) => {
-                    findings.push((
+                    findings.push(Finding::new(
                         target_page.rel_path,
+                        name,
                         format!(
                             "'{}' does not link {}, whose '{}' links it",
                             to.field,
@@ -180,8 +184,9 @@ fn run_reciprocal_link(
                 .get(source)
                 .is_some_and(|source_page| !source_page.links_to(page))
             {
-                findings.push((
+                findings.push(Finding::new(
                     side_page.rel_path,
+                    name,
                     format!(
                         "'{}' links {}, whose '{}' does not link back",
                         to.field,
@@ -194,10 +199,7 @@ fn run_reciprocal_link(
     }
     findings.sort();
     findings.dedup();
-    Ok(findings
-        .into_iter()
-        .map(|(path, message)| Finding::new(path, name, message))
-        .collect())
+    Ok(findings)
 }
 
 fn run_required_sections(

@@ -75,7 +75,7 @@ fn one_line(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     Cow::Owned(
-        text.lines()
+        text.split(['\n', '\r'])
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()

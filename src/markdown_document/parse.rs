@@ -16,14 +16,6 @@ fn parser_options() -> Options {
         | Options::ENABLE_HEADING_ATTRIBUTES
 }
 
-/// Where text events currently land.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TextContext {
-    Region(RegionKind),
-    /// Image alt text and Obsidian embeds: not part of any region.
-    Skipped,
-}
-
 /// Builds text runs from parser events; see [`TextRun`].
 struct RunBuilder<'a> {
     source: &'a str,
@@ -79,21 +71,30 @@ pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
         open: None,
         soft_break: false,
     };
-    // Innermost context wins; the default is prose.
-    let mut contexts: Vec<TextContext> = Vec::new();
-    let context = |contexts: &[TextContext]| {
-        contexts
-            .last()
-            .copied()
-            .unwrap_or(TextContext::Region(RegionKind::Prose))
-    };
+    let parser = Parser::new_ext(source, parser_options());
+    let definition_destinations = parser
+        .reference_definitions()
+        .iter()
+        .filter_map(|(_, definition)| {
+            reference_definition_destination_range(source, definition.span.clone())
+        })
+        .collect::<Vec<_>>();
+    // For each open tag, the region its text belongs to. `None` marks image
+    // alt text and embeds, which belong to no region. The innermost tag wins.
+    let mut contexts: Vec<Option<RegionKind>> = Vec::new();
+    let mut links = OpenLinks::default();
 
-    for (event, range) in Parser::new_ext(source, parser_options()).into_offset_iter() {
+    for (event, range) in parser.into_offset_iter() {
+        if let Some(destination) = links.observe(source, &event, &range) {
+            builder.single(RegionKind::LinkDestination, destination);
+        }
+        let current = contexts.last().copied().unwrap_or(Some(RegionKind::Prose));
         match event {
-            Event::Text(_) | Event::Html(_) => match context(&contexts) {
-                TextContext::Region(kind) => builder.text(kind, range),
-                TextContext::Skipped => {}
-            },
+            Event::Text(_) | Event::Html(_) => {
+                if let Some(kind) = current {
+                    builder.text(kind, range);
+                }
+            }
             Event::SoftBreak => builder.soft_break(),
             Event::Code(content) => {
                 builder.close();
@@ -102,42 +103,30 @@ pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
             Event::InlineHtml(_) => builder.single(RegionKind::Html, range),
             Event::Start(tag) => {
                 builder.close();
-                if let Some(destination) = link_destination_range(source, &range, &tag) {
-                    builder.single(RegionKind::LinkDestination, destination);
+                if let Some(target) = hidden_wikilink_target(source, &range, &tag) {
+                    builder.single(RegionKind::LinkDestination, target);
                 }
-                let pushed = match tag {
-                    Tag::MetadataBlock(_) => Some(TextContext::Region(RegionKind::Frontmatter)),
-                    Tag::Heading { .. } => Some(TextContext::Region(RegionKind::Heading)),
-                    Tag::CodeBlock(_) => Some(TextContext::Region(RegionKind::CodeBlock)),
-                    Tag::HtmlBlock => Some(TextContext::Region(RegionKind::Html)),
+                contexts.push(match tag {
+                    Tag::MetadataBlock(_) => Some(RegionKind::Frontmatter),
+                    Tag::Heading { .. } => Some(RegionKind::Heading),
+                    Tag::CodeBlock(_) => Some(RegionKind::CodeBlock),
+                    Tag::HtmlBlock => Some(RegionKind::Html),
+                    // An autolink and `[[Page]]` show their destination.
                     Tag::Link {
-                        link_type: LinkType::Autolink | LinkType::Email,
+                        link_type:
+                            LinkType::Autolink
+                            | LinkType::Email
+                            | LinkType::WikiLink { has_pothole: false },
                         ..
-                    } => Some(TextContext::Region(RegionKind::LinkDestination)),
-                    // `[[Page]]` shows its target, already a destination run.
-                    Tag::Link {
-                        link_type: LinkType::WikiLink { has_pothole: false },
-                        ..
-                    } => Some(TextContext::Skipped),
-                    Tag::Link { .. } => Some(TextContext::Region(RegionKind::LinkText)),
-                    Tag::Image { .. } => Some(TextContext::Skipped),
-                    _ => None,
-                };
-                contexts.extend(pushed);
+                    } => Some(RegionKind::LinkDestination),
+                    Tag::Link { .. } => Some(RegionKind::LinkText),
+                    Tag::Image { .. } => None,
+                    _ => current,
+                });
             }
-            Event::End(tag) => {
+            Event::End(_) => {
                 builder.close();
-                if matches!(
-                    tag,
-                    TagEnd::MetadataBlock(_)
-                        | TagEnd::Heading(_)
-                        | TagEnd::CodeBlock
-                        | TagEnd::HtmlBlock
-                        | TagEnd::Link
-                        | TagEnd::Image
-                ) {
-                    contexts.pop();
-                }
+                contexts.pop();
             }
             _ => builder.close(),
         }
@@ -145,43 +134,93 @@ pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
     builder.close();
     let mut runs = builder.runs;
     runs.extend(
-        extract_reference_definitions(source)
+        definition_destinations
             .into_iter()
-            .filter_map(|definition| definition.destination_range)
             .map(|range| TextRun::new(RegionKind::LinkDestination, &source[range.clone()], range)),
     );
     runs.sort_by_key(|run| run.pieces[0].source.start);
     runs
 }
 
-/// Source range of the destination written inside the link or image that
-/// `tag` starts at `range`. Reference links keep theirs in a definition, and
-/// an autolink's destination is its text.
-fn link_destination_range(
+/// Source range of an Obsidian target that the link's text does not show:
+/// the `Page` of `[[Page|text]]`, or of an embed `![[Page]]`.
+fn hidden_wikilink_target(
     source: &str,
     range: &Range<usize>,
     tag: &Tag<'_>,
 ) -> Option<Range<usize>> {
     let (Tag::Link {
-        link_type,
+        link_type: LinkType::WikiLink { has_pothole: true },
         dest_url,
         ..
     }
     | Tag::Image {
-        link_type,
+        link_type: LinkType::WikiLink { .. },
         dest_url,
         ..
     }) = tag
     else {
         return None;
     };
-    let markup = &source[range.clone()];
-    let within = match link_type {
-        LinkType::Inline => inline_destination_range(markup, dest_url),
-        LinkType::WikiLink { .. } => wikilink_destination_range(markup, dest_url),
-        _ => None,
-    }?;
+    let within = wikilink_destination_range(&source[range.clone()], dest_url)?;
     Some(range.start + within.start..range.start + within.end)
+}
+
+/// The links and images open at a point of an event stream, each with where
+/// its text ends so far. An inline destination is written right after the
+/// text's closing `](`; the text can hold a `](` of its own, as in
+/// `[![badge](b.png)](x.md)`, so only event ranges tell where it ends.
+#[derive(Default)]
+struct OpenLinks(Vec<OpenLink>);
+
+struct OpenLink {
+    text_end: usize,
+    /// The parsed destination of an inline link or image.
+    inline_destination: Option<String>,
+}
+
+impl OpenLinks {
+    /// Observe the next event. Returns the source range of an inline link's
+    /// or image's destination when the event ends one.
+    fn observe(
+        &mut self,
+        source: &str,
+        event: &Event<'_>,
+        range: &Range<usize>,
+    ) -> Option<Range<usize>> {
+        let ended = match event {
+            Event::End(TagEnd::Link | TagEnd::Image) => self.0.pop(),
+            _ => None,
+        };
+        if let Some(open) = self.0.last_mut() {
+            open.text_end = open.text_end.max(range.end);
+        }
+        let (opener, link_type, dest_url) = match event {
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => ("[", link_type, dest_url),
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            }) => ("![", link_type, dest_url),
+            _ => {
+                let ended = ended?;
+                return inline_destination_range(
+                    source,
+                    ended.text_end,
+                    ended.inline_destination.as_deref()?,
+                );
+            }
+        };
+        self.0.push(OpenLink {
+            text_end: range.start + opener.len(),
+            inline_destination: (*link_type == LinkType::Inline).then(|| dest_url.to_string()),
+        });
+        None
+    }
 }
 
 /// The run of the code span at `range`, whose content as CommonMark reads it
@@ -238,39 +277,57 @@ pub(super) fn extract_unresolved_references(source: &str) -> Vec<Range<usize>> {
 /// Extract Obsidian and Markdown internal links from one text region into a
 /// syntax-neutral view.
 pub(super) fn extract_internal_links(region: &TextRegion<'_>) -> Vec<InternalLinkOccurrence> {
-    Parser::new_ext(region.text, parser_options())
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
+    let mut links = OpenLinks::default();
+    // Started links and images with what `internal_link` needs at their end.
+    let mut started = Vec::new();
+    let mut found = Vec::new();
+    for (event, range) in Parser::new_ext(region.text, parser_options()).into_offset_iter() {
+        let inline_destination = links.observe(region.text, &event, &range);
+        match event {
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
                 id,
                 ..
-            }) => internal_link(region, range, link_type, &dest_url, &id, false),
-            Event::Start(Tag::Image {
-                link_type: LinkType::WikiLink { .. },
-                dest_url,
-                id,
-                ..
-            }) => internal_link(
-                region,
-                range,
-                LinkType::WikiLink {
-                    has_pothole: !id.is_empty(),
-                },
-                &dest_url,
-                &id,
-                true,
-            ),
+            }) => started.push((range, link_type, dest_url, id, false)),
             Event::Start(Tag::Image {
                 link_type,
                 dest_url,
                 id,
                 ..
-            }) => internal_link(region, range, link_type, &dest_url, &id, true),
-            _ => None,
-        })
-        .collect()
+            }) => {
+                let link_type = match link_type {
+                    LinkType::WikiLink { .. } => LinkType::WikiLink {
+                        has_pothole: !id.is_empty(),
+                    },
+                    other => other,
+                };
+                started.push((range, link_type, dest_url, id, true));
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                let (range, link_type, dest_url, id, embed) = started
+                    .pop()
+                    .expect("pulldown-cmark ends each link and image it starts");
+                let start = range.start;
+                found.extend(
+                    internal_link(
+                        region,
+                        range,
+                        link_type,
+                        &dest_url,
+                        &id,
+                        embed,
+                        inline_destination,
+                    )
+                    .map(|link| (start, link)),
+                );
+            }
+            _ => {}
+        }
+    }
+    // An image inside a link's text ends first.
+    found.sort_by_key(|(start, _)| *start);
+    found.into_iter().map(|(_, link)| link).collect()
 }
 
 /// pulldown-cmark's range for a collapsed reference `[text][]` stops before
@@ -289,6 +346,7 @@ fn internal_link(
     destination: &str,
     reference_id: &str,
     embed: bool,
+    inline_destination: Option<Range<usize>>,
 ) -> Option<InternalLinkOccurrence> {
     let range = full_link_span(range, link_type);
     let markup = &region.text[range.clone()];
@@ -316,8 +374,9 @@ fn internal_link(
     };
 
     let destination_range = match link_type {
-        LinkType::WikiLink { .. } => wikilink_destination_range(markup, destination),
-        LinkType::Inline => inline_destination_range(markup, destination),
+        LinkType::WikiLink { .. } => wikilink_destination_range(markup, destination)
+            .map(|inner| range.start + inner.start..range.start + inner.end),
+        LinkType::Inline => inline_destination,
         _ => None,
     };
     Some(InternalLinkOccurrence {
@@ -325,8 +384,7 @@ fn internal_link(
         target,
         fragment,
         display_text: link_text(markup, style),
-        destination: destination_range
-            .map(|inner| region.span(range.start + inner.start..range.start + inner.end)),
+        destination: destination_range.map(|destination| region.span(destination)),
         span: region.span(range),
         reference_label: matches!(
             link_type,
@@ -433,23 +491,15 @@ fn wikilink_destination_range(markup: &str, destination: &str) -> Option<Range<u
         .then_some(start..start + destination.len())
 }
 
-/// The range of the destination of the inline link `markup`. Link text can
-/// hold `](` of its own, as in `[![badge](b.png)](x.md)`, so the destination
-/// is the last candidate that reads as `dest_url`, else the last candidate.
-fn inline_destination_range(markup: &str, dest_url: &str) -> Option<Range<usize>> {
-    let candidates = markup
-        .match_indices("](")
-        .filter_map(|(at, _)| destination_after(markup, at + 2, dest_url))
-        .collect::<Vec<_>>();
-    candidates
-        .iter()
-        .rfind(|range| &markup[(*range).clone()] == dest_url)
-        .or(candidates.last())
-        .cloned()
+/// The destination of an inline link or image whose text ends at `text_end`,
+/// right after the text's closing `](`.
+fn inline_destination_range(source: &str, text_end: usize, dest_url: &str) -> Option<Range<usize>> {
+    source.get(text_end..)?.starts_with("](").then_some(())?;
+    destination_at(source, text_end + 2, dest_url)
 }
 
 /// The destination written at `start` of `markup`, right after `](`.
-fn destination_after(markup: &str, mut start: usize, dest_url: &str) -> Option<Range<usize>> {
+fn destination_at(markup: &str, mut start: usize, dest_url: &str) -> Option<Range<usize>> {
     while markup
         .as_bytes()
         .get(start)
@@ -714,6 +764,16 @@ mod tests {
                 (LinkDestination, "Plain".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn inline_destinations_follow_the_end_of_the_link_text() {
+        let destinations = runs("[a](x\\_y.md \"](z)\")\n")
+            .into_iter()
+            .filter(|(kind, ..)| *kind == RegionKind::LinkDestination)
+            .map(|(_, _, covered)| covered)
+            .collect::<Vec<_>>();
+        assert_eq!(destinations, ["x\\_y.md"]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::check::Finding;
-use crate::config::{RulePredicate, Scope, WikiConfig};
+use crate::config::{RulePredicate, Scope, Severity, WikiConfig};
 use crate::error::WikiError;
 use crate::frontmatter::Frontmatter;
 use crate::page::PageId;
@@ -23,22 +23,36 @@ pub(crate) struct ScopedPage<'a> {
 pub(crate) fn select<'a>(wiki: &'a Wiki, scope: &Scope) -> Result<Vec<ScopedPage<'a>>, WikiError> {
     let mut pages = Vec::new();
     for (id, rel_path) in wiki.pages() {
-        if !scope.dirs.is_empty() && !WikiConfig::matches_dirs(rel_path, &scope.dirs) {
-            continue;
+        if in_scope(wiki, scope, rel_path)? {
+            pages.push(ScopedPage {
+                id,
+                rel_path,
+                file_path: wiki.abs_path(rel_path),
+            });
         }
-        let file_path = wiki.abs_path(rel_path);
-        if let Some(predicate) = &scope.when
-            && !matches!(wiki.file(&file_path)?.frontmatter(), Ok(Some(fm)) if predicate_matches(predicate, fm))
-        {
-            continue;
-        }
-        pages.push(ScopedPage {
-            id,
-            rel_path,
-            file_path,
-        });
     }
     Ok(pages)
+}
+
+/// Whether `scope` selects at least one managed page.
+fn selects_any(wiki: &Wiki, scope: &Scope) -> Result<bool, WikiError> {
+    for rel_path in wiki.pages().values() {
+        if in_scope(wiki, scope, rel_path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn in_scope(wiki: &Wiki, scope: &Scope, rel_path: &Path) -> Result<bool, WikiError> {
+    if !scope.dirs.is_empty() && !WikiConfig::matches_dirs(rel_path, &scope.dirs) {
+        return Ok(false);
+    }
+    let Some(predicate) = &scope.when else {
+        return Ok(true);
+    };
+    let document = wiki.file(&wiki.abs_path(rel_path))?;
+    Ok(matches!(document.frontmatter(), Ok(Some(fm)) if predicate_matches(predicate, fm)))
 }
 
 fn predicate_matches(predicate: &RulePredicate, fm: &Frontmatter) -> bool {
@@ -52,7 +66,7 @@ fn predicate_matches(predicate: &RulePredicate, fm: &Frontmatter) -> bool {
 pub(crate) fn empty_rule_scopes(wiki: &Wiki) -> Result<Vec<Finding>, WikiError> {
     let mut findings = Vec::new();
     for (index, rule) in wiki.config().rules.iter().enumerate() {
-        if rule.severity() == crate::config::Severity::Off {
+        if rule.severity() == Severity::Off {
             continue;
         }
         let rule_label = match rule.name() {
@@ -86,7 +100,7 @@ pub(crate) fn empty_rule_scopes(wiki: &Wiki) -> Result<Vec<Finding>, WikiError> 
             }
             // When every entry is empty, the entries already say so.
             let some_dir_matches = scope.dirs.is_empty() || empty_dirs.len() < scope.dirs.len();
-            if some_dir_matches && select(wiki, scope)?.is_empty() {
+            if some_dir_matches && !selects_any(wiki, scope)? {
                 findings.push(Finding::new(
                     CONFIG_FILE,
                     "empty-rule-scope",

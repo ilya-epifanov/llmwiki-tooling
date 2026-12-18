@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/ilya-epifanov/llmwiki-tooling/compare/v0.3.0...v0.4.0) - 2026-12-18
+
+### Added
+
+- forbidden-pattern rule and regions for citation-pattern
+- match page names across soft line breaks
+- resolve page arguments in one place
+- [**breaking**] report rule scopes that select no page
+- [**breaking**] report every finding in one located format
+- rewrite frontmatter links in any YAML scalar style
+- reciprocal-link rule over frontmatter fields
+- treat frontmatter links as internal links
+- lint conflicting and unused reference definitions
+- shortcut reference links
+- format links by repository style
+- treat Markdown links as wiki edges
+
+### Fixed
+
+- address review findings on findings output and regions
+- label lint findings with their check's severity
+- select links to rewrite by resolving them
+- link hand-typed bracketed mentions without nesting
+- auto-link aliases and keep mention text
+- scope page names to configured pages
+- handle CommonMark destination edge cases
+- preserve internal link semantics
+
+### Other
+
+- simplify text runs, link destinations and scope checks
+- explain repository link styles
+- cargo update
+
 ### Added
 
 - first-class Obsidian and Markdown internal-link parsing

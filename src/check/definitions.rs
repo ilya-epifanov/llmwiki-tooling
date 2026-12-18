@@ -31,8 +31,8 @@ pub(crate) fn conflicting_definitions(wiki: &Wiki) -> Result<Vec<Finding>, WikiE
                     )
                     .with_detail(format!(
                         "label names {}, but the destination is {}",
-                        wiki.display_name(named).unwrap_or(named.as_str()),
-                        wiki.display_name(target).unwrap_or(target.as_str()),
+                        wiki.page_label(named),
+                        wiki.page_label(target),
                     )),
                 );
             }

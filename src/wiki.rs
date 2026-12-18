@@ -261,20 +261,24 @@ impl Wiki {
         Some((canonical, self.targets.get(canonical)?))
     }
 
-    /// The page a command-line argument names: a page name or alias, or,
+    /// The page a command-line argument names: a page name or alias, or else,
     /// when it contains `/` or ends in `.md`, the path of a page relative to
-    /// the wiki root.
+    /// the wiki root. Names come first, as an alias may contain `/`.
     pub fn resolve_page_arg(&self, input: &str) -> Result<(&PageId, &PathBuf), PageArgError> {
+        if let Some(page) = self.find(input) {
+            return Ok(page);
+        }
         if !(input.contains('/') || input.ends_with(".md")) {
-            return self
-                .find(input)
-                .ok_or_else(|| PageArgError::UnknownName(input.to_owned()));
+            return Err(PageArgError::UnknownName(input.to_owned()));
         }
         let not_a_page = |reason| PageArgError::NotAPage {
             path: input.to_owned(),
             reason,
         };
         let abs_path = markdown_links::normalize_path(self.abs_path(Path::new(input)));
+        if !abs_path.starts_with(self.root.path()) {
+            return Err(not_a_page(NotAPageReason::OutsideRoot));
+        }
         if !abs_path.is_file() {
             return Err(not_a_page(NotAPageReason::Missing));
         }
@@ -341,6 +345,12 @@ impl Wiki {
         };
         let (path, page) = self.path_ids.get_key_value(&target)?;
         Some((page, path))
+    }
+
+    /// How to name `id` to a reader: its display name, or the id itself when
+    /// it names no page.
+    pub fn page_label<'a>(&'a self, id: &'a PageId) -> &'a str {
+        self.display_name(id).unwrap_or(id.as_str())
     }
 
     /// Get the display name for a page target (original filename case from rel_path).

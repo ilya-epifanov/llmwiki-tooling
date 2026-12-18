@@ -10,6 +10,7 @@ pub(crate) mod pattern;
 pub(crate) mod rules;
 pub(crate) mod scope;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use crate::config::Severity;
@@ -61,9 +62,25 @@ impl Finding {
             "{}{location}: {severity}[{}]: {}",
             self.path.display(),
             self.tag,
-            self.message
+            one_line(&self.message)
         )
     }
+}
+
+/// `text` on one line: each line break, with the whitespace around it, reads
+/// as one space. Messages quote source, which can span lines, but each
+/// finding must stay one line of output.
+fn one_line(text: &str) -> Cow<'_, str> {
+    if !text.contains(['\n', '\r']) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// Number of findings reported at each severity.
@@ -86,7 +103,7 @@ pub(crate) fn report(results: Vec<(Severity, Vec<Finding>)>) -> Counts {
     for (finding, severity) in &findings {
         println!("{}", finding.line(*severity));
         if let Some(detail) = &finding.detail {
-            println!("  -> {detail}");
+            println!("  -> {}", one_line(detail));
         }
         match severity {
             Severity::Error => counts.errors += 1,
@@ -128,6 +145,15 @@ mod tests {
         assert_eq!(
             whole_file.line(Severity::Warn),
             "docs/a.md: warn[orphan]: has no inbound internal links"
+        );
+    }
+
+    #[test]
+    fn finding_line_puts_a_multiline_message_on_one_line() {
+        let finding = Finding::new("a.md", "broken-link", "[some\n  text](x.md)\r\n".to_owned());
+        assert_eq!(
+            finding.line(Severity::Error),
+            "a.md: error[broken-link]: [some text](x.md)"
         );
     }
 }

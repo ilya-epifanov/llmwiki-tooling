@@ -65,7 +65,7 @@ impl AutolinkMatcher {
     pub fn find_bare_mentions(
         &self,
         document: &MarkdownDocument,
-        self_page: &PageId,
+        self_page: Option<&PageId>,
     ) -> Vec<BareMention> {
         let source = document.source();
         let mut mentions = Vec::new();
@@ -78,7 +78,7 @@ impl AutolinkMatcher {
             for mat in self.automaton.find_iter(run.text()) {
                 let page = &self.pages[mat.pattern().as_usize()];
 
-                if page == self_page {
+                if Some(page) == self_page {
                     continue;
                 }
 
@@ -150,7 +150,7 @@ mod tests {
     fn mentions(matcher: &AutolinkMatcher, source: &str, self_page: &str) -> Vec<BareMention> {
         matcher.find_bare_mentions(
             &MarkdownDocument::new(source.to_owned()),
-            &PageId::from(self_page),
+            Some(&PageId::from(self_page)),
         )
     }
 
@@ -268,7 +268,7 @@ mod tests {
         let document = MarkdownDocument::new(source.to_owned());
         let unresolved = document.unresolved_references();
         let replaced = matcher
-            .find_bare_mentions(&document, &PageId::from("other"))
+            .find_bare_mentions(&document, Some(&PageId::from("other")))
             .iter()
             .map(|mention| &source[mention.link_range(source, unresolved)])
             .collect::<Vec<_>>();

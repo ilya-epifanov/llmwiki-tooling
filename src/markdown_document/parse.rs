@@ -95,8 +95,9 @@ pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
                 TextContext::Skipped => {}
             },
             Event::SoftBreak => builder.soft_break(),
-            Event::Code(_) => {
-                builder.single(RegionKind::InlineCode, code_span_content(source, range))
+            Event::Code(content) => {
+                builder.close();
+                builder.runs.extend(code_span_run(source, range, &content));
             }
             Event::InlineHtml(_) => builder.single(RegionKind::Html, range),
             Event::Start(tag) => {
@@ -113,6 +114,11 @@ pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
                         link_type: LinkType::Autolink | LinkType::Email,
                         ..
                     } => Some(TextContext::Region(RegionKind::LinkDestination)),
+                    // `[[Page]]` shows its target, already a destination run.
+                    Tag::Link {
+                        link_type: LinkType::WikiLink { has_pothole: false },
+                        ..
+                    } => Some(TextContext::Skipped),
                     Tag::Link { .. } => Some(TextContext::Region(RegionKind::LinkText)),
                     Tag::Image { .. } => Some(TextContext::Skipped),
                     _ => None,
@@ -178,13 +184,38 @@ fn link_destination_range(
     Some(range.start + within.start..range.start + within.end)
 }
 
-/// The content of the code span at `range`, without its backtick fences.
-fn code_span_content(source: &str, range: Range<usize>) -> Range<usize> {
-    let span = &source[range.clone()];
-    let fence = span.len() - span.trim_start_matches('`').len();
-    let start = (range.start + fence).min(range.end);
-    let end = range.end.saturating_sub(fence).max(start);
-    start..end
+/// The run of the code span at `range`, whose content as CommonMark reads it
+/// is `content`: line endings read as spaces and one padding space is
+/// stripped from each side. Each character of `content` maps to the source
+/// character it was read from.
+fn code_span_run(source: &str, range: Range<usize>, content: &str) -> Option<TextRun> {
+    let fence = source[range.clone()].len() - source[range.clone()].trim_start_matches('`').len();
+    let range = range.start + fence..range.end - fence;
+    let mut run: Option<TextRun> = None;
+    let mut at = range.start;
+    let mut text = [0; 4];
+    for character in content.chars() {
+        // Skip a padding space, or the container markers after a line ending,
+        // up to the source of `character`. A space may be read from
+        // a line ending.
+        let source_character = loop {
+            let Some(next) = source[at..range.end].chars().next() else {
+                return run;
+            };
+            if next == character || (character == ' ' && matches!(next, '\n' | '\r')) {
+                break next;
+            }
+            at += next.len_utf8();
+        };
+        let piece = at..at + source_character.len_utf8();
+        at = piece.end;
+        let text = character.encode_utf8(&mut text);
+        match &mut run {
+            Some(run) => run.push("", text, piece),
+            None => run = Some(TextRun::new(RegionKind::InlineCode, text, piece)),
+        }
+    }
+    run
 }
 
 /// Source spans of shortcut (`[text]`) and collapsed (`[text][]`) references
@@ -402,8 +433,23 @@ fn wikilink_destination_range(markup: &str, destination: &str) -> Option<Range<u
         .then_some(start..start + destination.len())
 }
 
+/// The range of the destination of the inline link `markup`. Link text can
+/// hold `](` of its own, as in `[![badge](b.png)](x.md)`, so the destination
+/// is the last candidate that reads as `dest_url`, else the last candidate.
 fn inline_destination_range(markup: &str, dest_url: &str) -> Option<Range<usize>> {
-    let mut start = markup.find("](")? + 2;
+    let candidates = markup
+        .match_indices("](")
+        .filter_map(|(at, _)| destination_after(markup, at + 2, dest_url))
+        .collect::<Vec<_>>();
+    candidates
+        .iter()
+        .rfind(|range| &markup[(*range).clone()] == dest_url)
+        .or(candidates.last())
+        .cloned()
+}
+
+/// The destination written at `start` of `markup`, right after `](`.
+fn destination_after(markup: &str, mut start: usize, dest_url: &str) -> Option<Range<usize>> {
     while markup
         .as_bytes()
         .get(start)
@@ -648,6 +694,48 @@ mod tests {
                 "f.png",
                 "https://x.org/r"
             ]
+        );
+    }
+
+    #[test]
+    fn link_destinations_skip_links_inside_link_text() {
+        use RegionKind::*;
+        let kinds = runs("[![badge](b.png)](https://x.org) [`](`](y.md) [[Plain]]\n")
+            .into_iter()
+            .filter(|(kind, ..)| matches!(kind, LinkText | LinkDestination))
+            .map(|(kind, text, _)| (kind, text))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                (LinkDestination, "b.png".to_owned()),
+                (LinkDestination, "https://x.org".to_owned()),
+                (LinkDestination, "y.md".to_owned()),
+                (LinkDestination, "Plain".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn code_spans_read_line_endings_as_spaces_and_strip_padding() {
+        let spans = |source: &str| {
+            runs(source)
+                .into_iter()
+                .filter(|(kind, ..)| *kind == RegionKind::InlineCode)
+                .map(|(_, text, covered)| (text, covered))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            spans("`` `x` `` and > `foo\nbar`\n"),
+            [
+                ("`x`".to_owned(), "`x`".to_owned()),
+                ("foo bar".to_owned(), "foo\nbar".to_owned()),
+            ]
+        );
+        // pulldown-cmark reads each of `\r` and `\n` as a space.
+        assert_eq!(
+            spans("> `foo\r\n> bar`\r\n"),
+            [("foo  bar".to_owned(), "foo\r\n> bar".to_owned())]
         );
     }
 

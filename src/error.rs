@@ -20,12 +20,18 @@ pub enum ConfigError {
     #[error("unknown citation preset: '{0}'")]
     UnknownPreset(String),
 
-    #[error("invalid citation pattern '{name}'")]
+    #[error("invalid pattern in rule '{name}'")]
     InvalidPattern {
         name: String,
         #[source]
         source: regex_lite::Error,
     },
+
+    #[error("pattern of rule '{name}' matches empty text")]
+    EmptyMatchingPattern { name: String },
+
+    #[error("rule '{name}': 'in' must name at least one region")]
+    NoRegions { name: String },
 
     #[error("invalid ignore pattern '{pattern}'")]
     InvalidIgnorePattern {
@@ -163,6 +169,8 @@ pub enum PageArgError {
 /// Why a path argument names no page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotAPageReason {
+    #[error("it is outside the wiki root")]
+    OutsideRoot,
     #[error("no such file")]
     Missing,
     #[error("it is verbatim or ignored")]

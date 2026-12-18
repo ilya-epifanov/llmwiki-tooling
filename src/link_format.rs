@@ -69,7 +69,7 @@ impl ResolvedLink {
             display_text,
             page: page.clone(),
             target_path: target_path.to_path_buf(),
-            display_name: wiki.display_name(page).unwrap_or(page.as_str()).to_owned(),
+            display_name: wiki.page_label(page).to_owned(),
             fragment,
         }
     }

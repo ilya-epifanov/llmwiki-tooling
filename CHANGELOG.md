@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bare_mentions` lint check (warning by default): plain text naming a page or alias that is not an internal link
 - lint findings show the line and column where the check can locate them
 - `links check`, `links fix` and the `bare_mentions` check match a name split by a soft line break; `links fix` joins it onto one line
-- `forbidden-pattern` rule: report text matching a regex in named Markdown regions (`prose`, `heading`, `inline-code`, `code-block`, `html`, `link-text`, `link-destination`, `frontmatter`), with a configured message
+- `forbidden-pattern` rule: report text matching a regex in named Markdown regions (`prose`, `heading`, `inline-code`, `code-block`, `html`, `link-text`, `link-destination`, `frontmatter`), with a configured message; a pattern that matches empty text is rejected at config load
 - `citation-pattern` takes an optional `in` list of regions; without it, it matches the whole file as before
 - `move`, `rename` and `refs` accept a path to a page relative to the wiki root, such as `docs/deployment/DEP-1.md`, as well as a page name or alias
 - `empty_rule_scope` lint check (error by default): a rule scope that selects no managed page, or a `dirs` entry that matches none; rules opt out with `allow_empty_scope = true`
@@ -34,13 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `links check` reports the matched text and its target page
 - **breaking:** every finding prints to stdout as `path[:line:col]: severity[tag]: message`, sorted by path; `lint` used to print `severity[tag]: message` to stderr
 - **breaking:** `links check`, `links broken` and `links orphans` exit 2 on any finding; `links check` and `links orphans` used to exit 0, and `links broken` exited 1, the code for a tool failure
+- **breaking:** `empty_rule_scope` defaults to `error`, so `lint` exits 2 for a wiki whose rule has a `dirs` entry or a `when` predicate that matches no page; set `allow_empty_scope = true` on rules where that is expected
 - lint reports broken links in unmanaged files as `unmanaged-broken-link`, matching the `unmanaged_broken_links` setting
 
 ### Fixed
 
-- page-not-found errors repeat the argument as typed instead of lowercased, and say that a page name, alias or path is expected; a path that is not a page says whether it is missing, verbatim or ignored, or outside the wiki directories
+- page-not-found errors repeat the argument as typed instead of lowercased, and say that a page name, alias or path is expected; a path that is not a page says whether it is outside the wiki root, missing, verbatim or ignored, or outside the wiki directories
 - `refs to` and `refs from` fail on an unknown page instead of reporting no links
-
 - lint labels orphan and index-coverage findings with their configured severity; they were always labelled `error`
 - `rename` keeps links that name the page by an alias, which still resolve after the rename
 - `rename` updates every mirror path reference in a file, not only the first

@@ -146,7 +146,7 @@ fn run_reciprocal_link(
     let mut findings = Vec::new();
     let from_pages = side_pages(wiki, from, &mut findings)?;
     let to_pages = side_pages(wiki, to, &mut findings)?;
-    let display = |page: &PageId| wiki.display_name(page).unwrap_or(page.as_str()).to_owned();
+    let display = |page: &PageId| wiki.page_label(page).to_owned();
 
     for (&page, side_page) in &from_pages {
         for target in side_page.links.iter().flatten() {

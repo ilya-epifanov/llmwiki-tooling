@@ -257,7 +257,8 @@ severity = "warn"
 #                      autolinks and reference definitions
 #   "frontmatter"      the YAML frontmatter block
 # Text inside a paragraph is matched across soft line breaks, read as one space.
-# The regex syntax is regex-lite: no look-around.
+# The regex syntax is regex-lite: no look-around. A pattern that matches empty
+# text is rejected.
 # Default severity: "error"
 
 [[rules]]

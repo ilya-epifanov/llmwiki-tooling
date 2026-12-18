@@ -86,8 +86,8 @@ pub(crate) fn bare_mentions_in_file(
     file_path: &Path,
 ) -> Result<Vec<BareMention>, WikiError> {
     let document = wiki.file(file_path)?;
-    let self_page = PageId::from_path(file_path).unwrap_or_else(|| PageId::from(""));
-    Ok(matcher.find_bare_mentions(document, &self_page))
+    let self_page = PageId::from_path(file_path);
+    Ok(matcher.find_bare_mentions(document, self_page.as_ref()))
 }
 
 /// Bare mentions in every scannable file, managed or not.
@@ -97,9 +97,7 @@ pub(crate) fn bare_mentions(wiki: &Wiki) -> Result<Vec<Finding>, WikiError> {
     for file_path in wiki.scannable_files() {
         let document = wiki.file(file_path)?;
         for mention in bare_mentions_in_file(wiki, &matcher, file_path)? {
-            let target = wiki
-                .display_name(&mention.page)
-                .unwrap_or(mention.page.as_str());
+            let target = wiki.page_label(&mention.page);
             findings.push(
                 Finding::new(
                     wiki.rel_path(file_path),

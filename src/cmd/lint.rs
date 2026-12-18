@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn empty_rule_scope_reports_each_dirs_entry_that_matches_no_page() {
-        // `topics/A` names a file, not a directory: a typo that used to pass.
+        // `topics/A` names a file, not a directory.
         let config = format!(
             "{BASE}\n[[rules]]\ncheck = \"required-sections\"\ndirs = [\"topics\", \"topics/A\"]\nsections = [\"Summary\"]\n"
         );
@@ -307,6 +307,20 @@ mod tests {
         assert_eq!(
             citation("in = [\"prose\", \"link-destination\"]\n"),
             ["topics/A.md: arxiv: references '2401.00001' but no matching page in papers"]
+        );
+    }
+
+    #[test]
+    fn empty_rule_scope_reports_an_empty_entry_and_an_empty_selection_together() {
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"required-frontmatter\"\ndirs = [\"topics\", \"drafts\"]\nwhen = \"status == deprecated\"\nfields = [\"replaced_by\"]\n"
+        );
+        assert_eq!(
+            findings(&[("wiki.toml", &config), ("topics/A.md", "# A\n")]),
+            [
+                "wiki.toml: empty-rule-scope: rule #1 (required-frontmatter) selects no page",
+                "wiki.toml: empty-rule-scope: rule #1 (required-frontmatter): dirs entry 'drafts' matches no page",
+            ]
         );
     }
 }

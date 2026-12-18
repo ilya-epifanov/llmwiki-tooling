@@ -84,7 +84,9 @@ pub(crate) fn empty_rule_scopes(wiki: &Wiki) -> Result<Vec<Finding>, WikiError> 
                     format!("{label}: dirs entry '{dir}' matches no page"),
                 ));
             }
-            if empty_dirs.is_empty() && select(wiki, scope)?.is_empty() {
+            // When every entry is empty, the entries already say so.
+            let some_dir_matches = scope.dirs.is_empty() || empty_dirs.len() < scope.dirs.len();
+            if some_dir_matches && select(wiki, scope)?.is_empty() {
                 findings.push(Finding::new(
                     CONFIG_FILE,
                     "empty-rule-scope",

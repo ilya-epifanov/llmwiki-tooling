@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use regex_lite::Regex;
 use serde::Deserialize;
 
 use crate::error::ConfigError;
@@ -250,7 +251,7 @@ pub enum RuleConfig {
     CitationPattern {
         name: String,
         scope: Scope,
-        pattern: String,
+        pattern: Regex,
         /// Regions matched; the whole file when `None`.
         regions: Option<Vec<RegionKind>>,
         match_in: String,
@@ -262,7 +263,7 @@ pub enum RuleConfig {
     ForbiddenPattern {
         name: String,
         scope: Scope,
-        pattern: String,
+        pattern: Regex,
         regions: Vec<RegionKind>,
         message: String,
         severity: Severity,
@@ -702,18 +703,6 @@ impl WikiConfig {
             rules.push(convert_rule(raw_rule)?);
         }
 
-        // Validate rule patterns compile as regex
-        for rule in &rules {
-            if let RuleConfig::CitationPattern { pattern, name, .. }
-            | RuleConfig::ForbiddenPattern { pattern, name, .. } = rule
-            {
-                regex_lite::Regex::new(pattern).map_err(|e| ConfigError::InvalidPattern {
-                    name: name.clone(),
-                    source: e,
-                })?;
-            }
-        }
-
         Ok(Self {
             index: match raw.index {
                 Some(s) if s.is_empty() => None,
@@ -843,9 +832,9 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
                 regions: regions
                     .map(|regions| non_empty_regions(&name, regions))
                     .transpose()?,
+                pattern: rule_pattern(&name, &resolved_pattern)?,
                 name,
                 scope: Scope::parse(dirs, when, allow_empty_scope)?,
-                pattern: resolved_pattern,
                 match_in: normalize_path(&match_in),
                 match_mode: resolved_mode,
                 severity: severity.unwrap_or(Severity::Warn),
@@ -862,9 +851,9 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
             severity,
         } => Ok(RuleConfig::ForbiddenPattern {
             regions: non_empty_regions(&name, regions.unwrap_or_else(|| vec![RegionKind::Prose]))?,
+            pattern: rule_pattern(&name, &pattern)?,
             name,
             scope: Scope::parse(dirs, when, allow_empty_scope)?,
-            pattern,
             message,
             severity: severity.unwrap_or(Severity::Error),
         }),
@@ -885,11 +874,26 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
 /// `regions` of rule `name`, which must name at least one region.
 fn non_empty_regions(name: &str, regions: Vec<RegionKind>) -> Result<Vec<RegionKind>, ConfigError> {
     if regions.is_empty() {
-        return Err(ConfigError::Validation(format!(
-            "rule '{name}': 'in' must name at least one region"
-        )));
+        return Err(ConfigError::NoRegions {
+            name: name.to_owned(),
+        });
     }
     Ok(regions)
+}
+
+/// The compiled pattern of rule `name`. A pattern that matches empty text
+/// would report every position of every page.
+fn rule_pattern(name: &str, pattern: &str) -> Result<Regex, ConfigError> {
+    let regex = Regex::new(pattern).map_err(|source| ConfigError::InvalidPattern {
+        name: name.to_owned(),
+        source,
+    })?;
+    if regex.is_match("") {
+        return Err(ConfigError::EmptyMatchingPattern {
+            name: name.to_owned(),
+        });
+    }
+    Ok(regex)
 }
 
 fn path_matches_prefix(rel_path: &Path, prefix: &str) -> bool {
@@ -1178,13 +1182,23 @@ fields = ["owner"]
             )
         };
         let raw: RawConfig = toml::from_str(&rule("[]")).unwrap();
-        assert!(
-            WikiConfig::from_raw(raw)
-                .unwrap_err()
-                .to_string()
-                .contains("'in' must name at least one region")
-        );
+        assert!(matches!(
+            WikiConfig::from_raw(raw),
+            Err(ConfigError::NoRegions { name }) if name == "r"
+        ));
         assert!(toml::from_str::<RawConfig>(&rule("[\"code\"]")).is_err());
+    }
+
+    #[test]
+    fn rejects_patterns_that_match_empty_text() {
+        let raw: RawConfig = toml::from_str(
+            "[[rules]]\ncheck = \"forbidden-pattern\"\nname = \"r\"\npattern = \"z*\"\nmessage = \"m\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            WikiConfig::from_raw(raw),
+            Err(ConfigError::EmptyMatchingPattern { name }) if name == "r"
+        ));
     }
 
     #[test]

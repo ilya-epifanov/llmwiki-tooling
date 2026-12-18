@@ -111,19 +111,18 @@ pub(crate) fn run_citation_pattern(
     wiki: &Wiki,
     name: &str,
     scope: &Scope,
-    pattern: &str,
+    regex: &Regex,
     regions: Option<&[RegionKind]>,
     match_in: &str,
     match_mode: MatchMode,
 ) -> Result<Vec<Finding>, WikiError> {
-    let regex = Regex::new(pattern).expect("regex pre-validated at config load");
     let match_dir = wiki.root().path().join(match_in);
     let cache = MatchDirCache::load(wiki, &match_dir, match_mode)?;
 
     let mut findings = Vec::new();
     for page in scope::select(wiki, scope)? {
         let document = wiki.file(&page.file_path)?;
-        for found in find_matches(document, &regex, regions) {
+        for found in find_matches(document, regex, regions) {
             let Some(id) = found.id else {
                 continue;
             };
@@ -146,15 +145,14 @@ pub(crate) fn run_forbidden_pattern(
     wiki: &Wiki,
     name: &str,
     scope: &Scope,
-    pattern: &str,
+    regex: &Regex,
     regions: &[RegionKind],
     message: &str,
 ) -> Result<Vec<Finding>, WikiError> {
-    let regex = Regex::new(pattern).expect("regex pre-validated at config load");
     let mut findings = Vec::new();
     for page in scope::select(wiki, scope)? {
         let document = wiki.file(&page.file_path)?;
-        for found in find_matches(document, &regex, Some(regions)) {
+        for found in find_matches(document, regex, Some(regions)) {
             findings.push(
                 Finding::new(
                     page.rel_path,

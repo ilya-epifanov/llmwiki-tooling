@@ -1322,6 +1322,10 @@ fn page_arguments_accept_a_path_to_a_page() {
         &["move", "topics/DEP-1.md", "topics/archive", "--write"],
     );
     assert!(moved.status.success(), "{}", text(&moved.stderr));
+    assert_eq!(
+        text(&moved.stdout),
+        "moved topics/DEP-1.md -> topics/archive/DEP-1.md\n"
+    );
     assert!(dir.path().join("topics/archive/DEP-1.md").is_file());
 }
 
@@ -1340,7 +1344,7 @@ fn page_argument_errors_repeat_the_input_and_say_what_is_expected() {
     std::fs::create_dir(dir.path().join("raw")).unwrap();
     std::fs::write(dir.path().join("raw/DEP-2.md"), "# DEP-2\n").unwrap();
 
-    let cases: [(&[&str], &str); 5] = [
+    let cases: [(&[&str], &str); 6] = [
         (
             &["move", "DEP-9", "topics"],
             "error: no page named 'DEP-9': expected a page name or alias, or a path to a page\n",
@@ -1356,6 +1360,10 @@ fn page_argument_errors_repeat_the_input_and_say_what_is_expected() {
         (
             &["move", "raw/DEP-2.md", "topics"],
             "error: 'raw/DEP-2.md' is not a page: it is verbatim or ignored\n",
+        ),
+        (
+            &["refs", "to", "../outside.md"],
+            "error: '../outside.md' is not a page: it is outside the wiki root\n",
         ),
         (
             &["refs", "from", "Unknown Page"],
@@ -1410,4 +1418,41 @@ fn links_fix_joins_a_mention_split_by_a_line_break_in_either_style() {
             "{style}"
         );
     }
+}
+
+#[test]
+fn page_arguments_try_names_first_as_an_alias_may_contain_a_slash() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[
+            (
+                "topics/Transport.md",
+                "---\naliases: [\"TCP/IP\"]\n---\n# Transport\n",
+            ),
+            ("overview.md", "See [[TCP/IP]].\n"),
+        ],
+    );
+
+    let refs = run(dir.path(), &["refs", "to", "TCP/IP"]);
+    assert!(refs.status.success(), "{}", text(&refs.stderr));
+    assert_eq!(text(&refs.stdout), "overview.md -> TCP/IP\n");
+}
+
+#[test]
+fn findings_quoting_multiline_source_print_on_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    write_topics_wiki(
+        dir.path(),
+        &[("topics/A.md", "# A\n\nSee [some\ntext](missing.md) here.\n")],
+    );
+
+    let output = run(dir.path(), &["links", "broken"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = text(&output.stdout);
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    assert!(
+        stdout.starts_with("topics/A.md:3:5: error[broken-link]: [some text](missing.md)\n  -> "),
+        "{stdout}"
+    );
 }

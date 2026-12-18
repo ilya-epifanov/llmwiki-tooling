@@ -6,6 +6,7 @@
 
 pub(crate) mod definitions;
 pub(crate) mod links;
+pub(crate) mod pattern;
 pub(crate) mod rules;
 pub(crate) mod scope;
 

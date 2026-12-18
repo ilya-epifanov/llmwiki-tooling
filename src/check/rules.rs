@@ -1,10 +1,10 @@
 //! Rule checks: `[[rules]]` entries scoped to directories and frontmatter.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::check::{Finding, scope};
-use crate::config::{LinkSide, MatchMode, RuleConfig, Scope};
+use crate::check::{Finding, pattern, scope};
+use crate::config::{LinkSide, RuleConfig, Scope};
 use crate::error::WikiError;
 use crate::frontmatter::Frontmatter;
 use crate::page::PageId;
@@ -23,10 +23,27 @@ pub(crate) fn run_rule(wiki: &Wiki, rule: &RuleConfig) -> Result<Vec<Finding>, W
             name,
             scope,
             pattern,
+            regions,
             match_in,
             match_mode,
             ..
-        } => run_citation_pattern(wiki, name, scope, pattern, match_in, *match_mode),
+        } => pattern::run_citation_pattern(
+            wiki,
+            name,
+            scope,
+            pattern,
+            regions.as_deref(),
+            match_in,
+            *match_mode,
+        ),
+        RuleConfig::ForbiddenPattern {
+            name,
+            scope,
+            pattern,
+            regions,
+            message,
+            ..
+        } => pattern::run_forbidden_pattern(wiki, name, scope, pattern, regions, message),
         RuleConfig::ReciprocalLink { name, from, to, .. } => {
             run_reciprocal_link(wiki, name, from, to)
         }
@@ -279,88 +296,4 @@ fn md_files_by_stem(wiki: &Wiki, dir: &str) -> HashMap<String, PathBuf> {
             Some((stem, wiki.rel_path(path).to_path_buf()))
         })
         .collect()
-}
-
-/// Pre-loaded match directory data to avoid re-walking per citation capture.
-enum MatchDirCache {
-    Contents(Vec<String>),
-    /// Stems stored lowercase for O(1) case-insensitive lookup.
-    Stems(HashSet<String>),
-}
-
-impl MatchDirCache {
-    fn load(wiki: &Wiki, dir: &Path, mode: MatchMode) -> Result<Self, WikiError> {
-        if !dir.is_dir() {
-            return Ok(match mode {
-                MatchMode::Content => Self::Contents(Vec::new()),
-                MatchMode::Filename => Self::Stems(HashSet::new()),
-            });
-        }
-        let mut contents = Vec::new();
-        let mut stems = HashSet::new();
-        for path in wiki
-            .scannable_files()
-            .iter()
-            .filter(|path| path.starts_with(dir))
-        {
-            match mode {
-                MatchMode::Content => contents.push(wiki.file(path)?.source().to_owned()),
-                MatchMode::Filename => {
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        stems.insert(stem.to_lowercase());
-                    }
-                }
-            }
-        }
-        Ok(match mode {
-            MatchMode::Content => Self::Contents(contents),
-            MatchMode::Filename => Self::Stems(stems),
-        })
-    }
-
-    fn contains(&self, needle: &str) -> bool {
-        match self {
-            Self::Contents(pages) => pages.iter().any(|c| c.contains(needle)),
-            Self::Stems(stems) => stems.contains(&needle.to_lowercase()),
-        }
-    }
-}
-
-fn run_citation_pattern(
-    wiki: &Wiki,
-    name: &str,
-    scope: &Scope,
-    pattern: &str,
-    match_in: &str,
-    match_mode: MatchMode,
-) -> Result<Vec<Finding>, WikiError> {
-    let regex = regex_lite::Regex::new(pattern).expect("regex pre-validated at config load");
-
-    let match_dir = wiki.root().path().join(match_in);
-    let cache = MatchDirCache::load(wiki, &match_dir, match_mode)?;
-
-    let mut findings = Vec::new();
-    for page in scope::select(wiki, scope)? {
-        let document = wiki.file(&page.file_path)?;
-        for cap in regex.captures_iter(document.source()) {
-            let Some(id) = cap.name("id") else {
-                continue;
-            };
-            if !cache.contains(id.as_str()) {
-                findings.push(
-                    Finding::new(
-                        page.rel_path,
-                        name,
-                        format!(
-                            "references '{}' but no matching page in {match_in}",
-                            id.as_str()
-                        ),
-                    )
-                    .at(document.location(id.start())),
-                );
-            }
-        }
-    }
-
-    Ok(findings)
 }

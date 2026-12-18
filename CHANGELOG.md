@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bare_mentions` lint check (warning by default): plain text naming a page or alias that is not an internal link
 - lint findings show the line and column where the check can locate them
 - `links check`, `links fix` and the `bare_mentions` check match a name split by a soft line break; `links fix` joins it onto one line
+- `forbidden-pattern` rule: report text matching a regex in named Markdown regions (`prose`, `heading`, `inline-code`, `code-block`, `html`, `link-text`, `link-destination`, `frontmatter`), with a configured message
+- `citation-pattern` takes an optional `in` list of regions; without it, it matches the whole file as before
 - `move`, `rename` and `refs` accept a path to a page relative to the wiki root, such as `docs/deployment/DEP-1.md`, as well as a page name or alias
 - `empty_rule_scope` lint check (error by default): a rule scope that selects no managed page, or a `dirs` entry that matches none; rules opt out with `allow_empty_scope = true`
 - Markdown image links to wiki pages (`![](Page.md)`) are internal links: lint checks them, and `rename` and `move` update them

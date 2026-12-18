@@ -44,8 +44,10 @@ pub struct Location {
     pub col: usize,
 }
 
-/// The kind of a region of a Markdown file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The kind of a region of a Markdown file. Rule configuration names these
+/// in kebab case, such as `inline-code`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RegionKind {
     /// Paragraph, list, table and blockquote text outside links and code.
     Prose,
@@ -58,6 +60,9 @@ pub enum RegionKind {
     Html,
     /// The text of a link, including an Obsidian link's display text.
     LinkText,
+    /// Where a link or image points: an inline destination, an Obsidian
+    /// link target, an autolink, or a reference definition's destination.
+    LinkDestination,
     Frontmatter,
 }
 

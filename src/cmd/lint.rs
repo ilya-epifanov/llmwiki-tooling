@@ -243,4 +243,70 @@ mod tests {
             ]
         );
     }
+
+    /// A page with the same reference in prose, in code of every form, and in
+    /// a link destination.
+    const CODE_REFS_PAGE: &str = "# A\n\nSee src/a.rs and `src/b.rs` and [c](src/c.rs) and src/\nd.rs.\n\n~~~\nsrc/e.rs\n~~~\n\n    src/f.rs\n\n- item\n\n  ```\n  src/g.rs\n  ```\n";
+
+    fn forbidden_code_refs(regions: &str) -> Vec<String> {
+        let config = format!(
+            "{BASE}\n[[rules]]\ncheck = \"forbidden-pattern\"\nname = \"code-ref\"\ndirs = [\"topics\"]\npattern = 'src/\\s?\\w+\\.rs'\n{regions}message = \"name the module instead\"\n"
+        );
+        findings(&[("wiki.toml", &config), ("topics/A.md", CODE_REFS_PAGE)])
+    }
+
+    #[test]
+    fn forbidden_pattern_matches_prose_by_default_across_soft_breaks() {
+        assert_eq!(
+            forbidden_code_refs(""),
+            [
+                "topics/A.md: code-ref: \"src/ d.rs\": name the module instead",
+                "topics/A.md: code-ref: \"src/a.rs\": name the module instead",
+            ]
+        );
+    }
+
+    #[test]
+    fn forbidden_pattern_matches_only_the_named_regions() {
+        assert_eq!(
+            forbidden_code_refs("in = [\"inline-code\", \"code-block\"]\n"),
+            [
+                "topics/A.md: code-ref: \"src/b.rs\": name the module instead",
+                "topics/A.md: code-ref: \"src/e.rs\": name the module instead",
+                "topics/A.md: code-ref: \"src/f.rs\": name the module instead",
+                "topics/A.md: code-ref: \"src/g.rs\": name the module instead",
+            ]
+        );
+        assert_eq!(
+            forbidden_code_refs("in = [\"link-destination\"]\n"),
+            ["topics/A.md: code-ref: \"src/c.rs\": name the module instead"]
+        );
+    }
+
+    #[test]
+    fn citation_pattern_matches_the_whole_file_unless_regions_are_named() {
+        let citation = |regions: &str| {
+            let config = format!(
+                "{BASE}\n[[rules]]\ncheck = \"citation-pattern\"\nname = \"arxiv\"\ndirs = [\"topics\"]\npattern = 'arxiv\\.org/abs/(?P<id>\\d{{4}}\\.\\d{{5}})'\nmatch_in = \"papers\"\n{regions}"
+            );
+            findings(&[
+                ("wiki.toml", &config),
+                (
+                    "topics/A.md",
+                    "# A\n\n[paper](https://arxiv.org/abs/2401.00001)\n\n```\narxiv.org/abs/2401.00002\n```\n",
+                ),
+            ])
+        };
+        assert_eq!(
+            citation(""),
+            [
+                "topics/A.md: arxiv: references '2401.00001' but no matching page in papers",
+                "topics/A.md: arxiv: references '2401.00002' but no matching page in papers",
+            ]
+        );
+        assert_eq!(
+            citation("in = [\"prose\", \"link-destination\"]\n"),
+            ["topics/A.md: arxiv: references '2401.00001' but no matching page in papers"]
+        );
+    }
 }

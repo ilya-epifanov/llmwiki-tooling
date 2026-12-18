@@ -101,11 +101,18 @@ pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
             Event::InlineHtml(_) => builder.single(RegionKind::Html, range),
             Event::Start(tag) => {
                 builder.close();
+                if let Some(destination) = link_destination_range(source, &range, &tag) {
+                    builder.single(RegionKind::LinkDestination, destination);
+                }
                 let pushed = match tag {
                     Tag::MetadataBlock(_) => Some(TextContext::Region(RegionKind::Frontmatter)),
                     Tag::Heading { .. } => Some(TextContext::Region(RegionKind::Heading)),
                     Tag::CodeBlock(_) => Some(TextContext::Region(RegionKind::CodeBlock)),
                     Tag::HtmlBlock => Some(TextContext::Region(RegionKind::Html)),
+                    Tag::Link {
+                        link_type: LinkType::Autolink | LinkType::Email,
+                        ..
+                    } => Some(TextContext::Region(RegionKind::LinkDestination)),
                     Tag::Link { .. } => Some(TextContext::Region(RegionKind::LinkText)),
                     Tag::Image { .. } => Some(TextContext::Skipped),
                     _ => None,
@@ -130,7 +137,45 @@ pub(super) fn extract_text_runs(source: &str) -> Vec<TextRun> {
         }
     }
     builder.close();
-    builder.runs
+    let mut runs = builder.runs;
+    runs.extend(
+        extract_reference_definitions(source)
+            .into_iter()
+            .filter_map(|definition| definition.destination_range)
+            .map(|range| TextRun::new(RegionKind::LinkDestination, &source[range.clone()], range)),
+    );
+    runs.sort_by_key(|run| run.pieces[0].source.start);
+    runs
+}
+
+/// Source range of the destination written inside the link or image that
+/// `tag` starts at `range`. Reference links keep theirs in a definition, and
+/// an autolink's destination is its text.
+fn link_destination_range(
+    source: &str,
+    range: &Range<usize>,
+    tag: &Tag<'_>,
+) -> Option<Range<usize>> {
+    let (Tag::Link {
+        link_type,
+        dest_url,
+        ..
+    }
+    | Tag::Image {
+        link_type,
+        dest_url,
+        ..
+    }) = tag
+    else {
+        return None;
+    };
+    let markup = &source[range.clone()];
+    let within = match link_type {
+        LinkType::Inline => inline_destination_range(markup, dest_url),
+        LinkType::WikiLink { .. } => wikilink_destination_range(markup, dest_url),
+        _ => None,
+    }?;
+    Some(range.start + within.start..range.start + within.end)
 }
 
 /// The content of the code span at `range`, without its backtick fences.
@@ -572,12 +617,36 @@ mod tests {
                 run(Prose, "b", "b"),
                 run(Prose, " ", " "),
                 run(LinkText, "c", "c"),
+                run(LinkDestination, "x.md", "x.md"),
                 run(Prose, " ", " "),
+                run(LinkDestination, "D", "D"),
                 run(LinkText, "d", "d"),
                 run(Prose, " ", " "),
                 run(InlineCode, "e", "e"),
                 run(Prose, " f", " f"),
                 run(Prose, "g", "g"),
+            ]
+        );
+    }
+
+    #[test]
+    fn link_destinations_cover_every_link_form() {
+        let destinations = runs(
+            "[a](https://x.org/a) <https://x.org/b> [[Page#Head|c]] ![[Embed]] [d][r] ![e](f.png)\n\n[r]: https://x.org/r\n",
+        )
+        .into_iter()
+        .filter(|(kind, ..)| *kind == RegionKind::LinkDestination)
+        .map(|(_, text, _)| text)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            destinations,
+            [
+                "https://x.org/a",
+                "https://x.org/b",
+                "Page#Head",
+                "Embed",
+                "f.png",
+                "https://x.org/r"
             ]
         );
     }
@@ -608,6 +677,7 @@ mod tests {
                 (Frontmatter, "title: T\n".to_owned()),
                 (Heading, "Head".to_owned()),
                 (Html, "<div>\nblock\n</div>\n".to_owned()),
+                (LinkDestination, "i.png".to_owned()),
                 (Prose, " ".to_owned()),
                 (Html, "<b>".to_owned()),
                 (Prose, "x".to_owned()),

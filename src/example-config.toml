@@ -210,6 +210,9 @@ severity = "error"
 #   "content"  - search page file contents for the captured ID string (default)
 #   "filename" - check if a page with the captured ID as filename exists
 #
+# `in`: Markdown regions to match in (see forbidden-pattern below). Omit it to
+#   match the whole file, including code and frontmatter.
+#
 # Use `preset` instead of `pattern` for built-in patterns:
 #   "bold-method-year" - matches **MethodName** (Author, YEAR), checks filenames
 
@@ -220,6 +223,7 @@ dirs = ["wiki/concepts", "wiki/topics"]
 pattern = 'arxiv\.org/abs/(?P<id>\d{4}\.\d{4,5})'
 match_in = "wiki/papers"
 match_mode = "content"
+in = ["prose", "link-destination"]
 severity = "warn"
 
 # Preset-based: no regex needed, preset bundles pattern + match_mode.
@@ -239,3 +243,28 @@ pattern = 'doi\.org/(?P<id>10\.\d{4,}/[^\s)]+)'
 match_in = "wiki/papers"
 match_mode = "content"
 severity = "warn"
+
+# --- Forbidden patterns ---
+# Report text matching a regex in chosen Markdown regions of the scoped pages.
+# `in` names the regions (default: ["prose"]):
+#   "prose"            paragraph, list, table and blockquote text
+#   "heading"          heading text
+#   "inline-code"      code span content, without backticks
+#   "code-block"       fenced (``` or ~~~) and indented code blocks, also in lists
+#   "html"             HTML blocks and inline tags
+#   "link-text"        link text, including Obsidian display text
+#   "link-destination" link and image destinations, Obsidian targets,
+#                      autolinks and reference definitions
+#   "frontmatter"      the YAML frontmatter block
+# Text inside a paragraph is matched across soft line breaks, read as one space.
+# The regex syntax is regex-lite: no look-around.
+# Default severity: "error"
+
+[[rules]]
+check = "forbidden-pattern"
+name = "source-path"
+dirs = ["wiki"]
+pattern = 'src/\w+\.rs'
+in = ["prose", "inline-code"]
+message = "name the module instead of its source path"
+severity = "error"

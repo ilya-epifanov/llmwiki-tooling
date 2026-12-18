@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::error::ConfigError;
+use crate::markdown_document::RegionKind;
 use crate::page::LinkStyle;
 
 /// Severity level for a check or rule.
@@ -250,8 +251,20 @@ pub enum RuleConfig {
         name: String,
         scope: Scope,
         pattern: String,
+        /// Regions matched; the whole file when `None`.
+        regions: Option<Vec<RegionKind>>,
         match_in: String,
         match_mode: MatchMode,
+        severity: Severity,
+    },
+    /// Text matching `pattern` in `regions` of the scope's pages is reported
+    /// with `message`.
+    ForbiddenPattern {
+        name: String,
+        scope: Scope,
+        pattern: String,
+        regions: Vec<RegionKind>,
+        message: String,
         severity: Severity,
     },
     /// Pages on the `from` side and the `to` pages they link in a frontmatter
@@ -281,6 +294,7 @@ impl RuleConfig {
             | Self::RequiredFrontmatter { severity, .. }
             | Self::MirrorParity { severity, .. }
             | Self::CitationPattern { severity, .. }
+            | Self::ForbiddenPattern { severity, .. }
             | Self::ReciprocalLink { severity, .. } => *severity,
         }
     }
@@ -292,6 +306,7 @@ impl RuleConfig {
             Self::RequiredFrontmatter { .. } => "required-frontmatter",
             Self::MirrorParity { .. } => "mirror-parity",
             Self::CitationPattern { .. } => "citation-pattern",
+            Self::ForbiddenPattern { .. } => "forbidden-pattern",
             Self::ReciprocalLink { .. } => "reciprocal-link",
         }
     }
@@ -299,7 +314,9 @@ impl RuleConfig {
     /// The rule's `name`, for rule kinds that have one.
     pub fn name(&self) -> Option<&str> {
         match self {
-            Self::CitationPattern { name, .. } | Self::ReciprocalLink { name, .. } => Some(name),
+            Self::CitationPattern { name, .. }
+            | Self::ForbiddenPattern { name, .. }
+            | Self::ReciprocalLink { name, .. } => Some(name),
             Self::RequiredSections { .. }
             | Self::RequiredFrontmatter { .. }
             | Self::MirrorParity { .. } => None,
@@ -312,7 +329,8 @@ impl RuleConfig {
         match self {
             Self::RequiredSections { scope, .. }
             | Self::RequiredFrontmatter { scope, .. }
-            | Self::CitationPattern { scope, .. } => vec![(None, scope)],
+            | Self::CitationPattern { scope, .. }
+            | Self::ForbiddenPattern { scope, .. } => vec![(None, scope)],
             Self::ReciprocalLink { from, to, .. } => {
                 vec![(Some("from"), &from.scope), (Some("to"), &to.scope)]
             }
@@ -480,6 +498,24 @@ enum RawRuleConfig {
         match_in: String,
         #[serde(default)]
         match_mode: Option<MatchMode>,
+        #[serde(default, rename = "in")]
+        regions: Option<Vec<RegionKind>>,
+        #[serde(default)]
+        severity: Option<Severity>,
+    },
+    #[serde(rename = "forbidden-pattern")]
+    ForbiddenPattern {
+        name: String,
+        #[serde(default)]
+        dirs: Vec<String>,
+        #[serde(default)]
+        when: Option<String>,
+        #[serde(default)]
+        allow_empty_scope: bool,
+        pattern: String,
+        #[serde(default, rename = "in")]
+        regions: Option<Vec<RegionKind>>,
+        message: String,
         #[serde(default)]
         severity: Option<Severity>,
     },
@@ -666,9 +702,11 @@ impl WikiConfig {
             rules.push(convert_rule(raw_rule)?);
         }
 
-        // Validate citation patterns compile as regex
+        // Validate rule patterns compile as regex
         for rule in &rules {
-            if let RuleConfig::CitationPattern { pattern, name, .. } = rule {
+            if let RuleConfig::CitationPattern { pattern, name, .. }
+            | RuleConfig::ForbiddenPattern { pattern, name, .. } = rule
+            {
                 regex_lite::Regex::new(pattern).map_err(|e| ConfigError::InvalidPattern {
                     name: name.clone(),
                     source: e,
@@ -781,6 +819,7 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
             preset,
             match_in,
             match_mode,
+            regions,
             severity,
         } => {
             let (resolved_pattern, resolved_mode) = match (pattern, preset) {
@@ -801,6 +840,9 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
                 }
             };
             Ok(RuleConfig::CitationPattern {
+                regions: regions
+                    .map(|regions| non_empty_regions(&name, regions))
+                    .transpose()?,
                 name,
                 scope: Scope::parse(dirs, when, allow_empty_scope)?,
                 pattern: resolved_pattern,
@@ -809,6 +851,23 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
                 severity: severity.unwrap_or(Severity::Warn),
             })
         }
+        RawRuleConfig::ForbiddenPattern {
+            name,
+            dirs,
+            when,
+            allow_empty_scope,
+            pattern,
+            regions,
+            message,
+            severity,
+        } => Ok(RuleConfig::ForbiddenPattern {
+            regions: non_empty_regions(&name, regions.unwrap_or_else(|| vec![RegionKind::Prose]))?,
+            name,
+            scope: Scope::parse(dirs, when, allow_empty_scope)?,
+            pattern,
+            message,
+            severity: severity.unwrap_or(Severity::Error),
+        }),
         RawRuleConfig::ReciprocalLink {
             name,
             from,
@@ -821,6 +880,16 @@ fn convert_rule(raw: RawRuleConfig) -> Result<RuleConfig, ConfigError> {
             severity: severity.unwrap_or(Severity::Error),
         }),
     }
+}
+
+/// `regions` of rule `name`, which must name at least one region.
+fn non_empty_regions(name: &str, regions: Vec<RegionKind>) -> Result<Vec<RegionKind>, ConfigError> {
+    if regions.is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "rule '{name}': 'in' must name at least one region"
+        )));
+    }
+    Ok(regions)
 }
 
 fn path_matches_prefix(rel_path: &Path, prefix: &str) -> bool {
@@ -1099,6 +1168,23 @@ fields = ["owner"]
         let when = scope.when.as_ref().unwrap();
         assert_eq!(when.field, "type");
         assert_eq!(when.value, "concept");
+    }
+
+    #[test]
+    fn rejects_empty_or_unknown_pattern_regions() {
+        let rule = |regions: &str| {
+            format!(
+                "[[rules]]\ncheck = \"forbidden-pattern\"\nname = \"r\"\npattern = \"x\"\nmessage = \"m\"\nin = {regions}\n"
+            )
+        };
+        let raw: RawConfig = toml::from_str(&rule("[]")).unwrap();
+        assert!(
+            WikiConfig::from_raw(raw)
+                .unwrap_err()
+                .to_string()
+                .contains("'in' must name at least one region")
+        );
+        assert!(toml::from_str::<RawConfig>(&rule("[\"code\"]")).is_err());
     }
 
     #[test]

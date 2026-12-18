@@ -149,6 +149,8 @@ llmwiki-tool links fix --write | sed -n 's/^updated //p' | xargs -r prettier --p
 
 `[checks].bare_mentions` (default: `warn`) makes `lint` report bare mentions too.
 
+A `forbidden-pattern` rule reports text that matches a regex in the Markdown regions it names, such as `in = ["prose", "inline-code"]`; code blocks of every fence style are matched only when `code-block` is named. `citation-pattern` takes the same `in` field and matches the whole file when it is omitted. See `llmwiki-tool setup example-config` for the region names.
+
 Rules can be scoped by directory (`dirs = ["topics"]`), frontmatter predicate (`when = "type == concept"`), or both. `[checks].empty_rule_scope` (default: `error`) reports a scope that selects no managed page and each `dirs` entry that matches none, so a typo or an empty directory cannot turn a rule into a silent no-op. Set `allow_empty_scope = true` on a rule, or on one side of a `reciprocal-link` rule, when an empty scope is expected.
 
 ### Scan
